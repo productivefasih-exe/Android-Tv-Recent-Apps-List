@@ -27,10 +27,10 @@ import com.example.ui.components.FrostedSnapshotBackdrop
  * Ultra-fast event-driven AccessibilityService for Android TV / Google TV Force Stop:
  *   App Info -> Force stop -> OK -> Back
  *
- * Uses a lightweight on-demand bright frosted [WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY]
- * curtain ("Closing apps..." / "Closing [App Name]...") that hides Settings screens during
- * automation, smoothly dissolves on completion (~220ms alpha 1 -> 0), and immediately
- * removes/recycles all views & bitmaps so zero idle memory is retained.
+ * Covers Settings behind a 100% opaque (zero see-through) static frosted curtain
+ * [WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY] with Apple tvOS-style
+ * centered indicator ("Closing apps..." / "Closing [App Name]..."), smoothly dissolves
+ * on completion (~220ms alpha 1.0 -> 0.0), and immediately removes & recycles views.
  */
 class ForceStopAccessibilityService : AccessibilityService() {
 
@@ -125,7 +125,7 @@ class ForceStopAccessibilityService : AccessibilityService() {
                     val clickable = findClickableAncestorOrSelf(forceStopNode)
                     val enabled = forceStopNode.isEnabled && (clickable?.isEnabled != false)
                     if (!enabled) {
-                        // Already stopped: skip immediately and exit cleanly
+                        // Already stopped / disabled: skip immediately and proceed cleanly
                         finishCurrentAndAdvance(issueBack = true)
                     } else if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                         transitionTo(Step.WAITING_CONFIRM_DIALOG)
@@ -138,7 +138,6 @@ class ForceStopAccessibilityService : AccessibilityService() {
             }
 
             Step.WAITING_CONFIRM_DIALOG -> {
-                // Tight debounce so we don't match App Info before dialog mounts
                 if (now - stepEnteredAtMs < HYDRATION_DEBOUNCE_MS) {
                     handler.removeCallbacks(hydrationRetryRunnable)
                     handler.postDelayed(hydrationRetryRunnable, HYDRATION_DEBOUNCE_MS)
@@ -183,11 +182,11 @@ class ForceStopAccessibilityService : AccessibilityService() {
 
         activeRequest = next
         val labelText = if (next.isBatchMode) {
-            "Closing apps…"
+            "Closing apps..."
         } else {
-            "Closing ${resolveAppLabel(next.packageName)}…"
+            "Closing ${resolveAppLabel(next.packageName)}..."
         }
-        showOrUpdateCurtain(labelText)
+        showOrUpdateOpaqueCurtain(labelText)
 
         if (ForceStopQueue.openAppInfo(this, next.packageName)) {
             transitionTo(Step.WAITING_APP_INFO)
@@ -215,7 +214,6 @@ class ForceStopAccessibilityService : AccessibilityService() {
         activeRequest = null
 
         if (ForceStopQueue.hasMorePending()) {
-            // Minimal frame handoff to let Back close App Info before launching next app
             handler.postDelayed({ processNextRequest() }, NEXT_APP_HANDOFF_MS)
         } else {
             processNextRequest()
@@ -237,34 +235,43 @@ class ForceStopAccessibilityService : AccessibilityService() {
         return active
     }
 
-    private fun showOrUpdateCurtain(labelText: String) {
+    private fun showOrUpdateOpaqueCurtain(labelText: String) {
         val wm = windowManager ?: return
         isDissolvingCurtain = false
 
         val existing = curtainOverlayView
         if (existing != null) {
             existing.animate().cancel()
-            existing.alpha = 1f
+            existing.alpha = 1.0f
             curtainPillView?.animate()?.cancel()
-            curtainPillView?.alpha = 1f
+            curtainPillView?.alpha = 1.0f
             curtainLabelView?.text = labelText
             return
         }
 
         try {
-            val bmp = FrostedSnapshotBackdrop.createStaticFrostedBitmap()
-            curtainBitmap = bmp
+            // 100% opaque (RGB_565 + solid #0D0D10 base + bright frosted snapshot tint)
+            val opaqueBmp = runCatching {
+                FrostedSnapshotBackdrop.createStaticFrostedBitmap(fullyOpaque = true)
+            }.getOrNull()
+            curtainBitmap = opaqueBmp
 
             val container = FrameLayout(this).apply {
-                background = BitmapDrawable(resources, bmp)
-                alpha = 1f
+                if (opaqueBmp != null) {
+                    background = BitmapDrawable(resources, opaqueBmp).apply {
+                        alpha = 255
+                    }
+                } else {
+                    setBackgroundColor(FALLBACK_OPAQUE_BG)
+                }
+                alpha = 1.0f
             }
 
             val pillBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(999f)
-                setColor(Color.argb(46, 255, 255, 255))
-                setStroke(dp(1f).toInt().coerceAtLeast(1), Color.argb(92, 255, 255, 255))
+                setColor(Color.argb(56, 255, 255, 255))
+                setStroke(dp(1f).toInt().coerceAtLeast(1), Color.argb(110, 255, 255, 255))
             }
 
             val pill = LinearLayout(this).apply {
@@ -329,7 +336,7 @@ class ForceStopAccessibilityService : AccessibilityService() {
             overlay.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             curtainPillView?.animate()
                 ?.alpha(0f)
-                ?.setDuration(120L)
+                ?.setDuration(140L)
                 ?.setInterpolator(DecelerateInterpolator())
                 ?.start()
 
@@ -359,10 +366,12 @@ class ForceStopAccessibilityService : AccessibilityService() {
             if (view != null) {
                 view.animate().cancel()
                 view.setLayerType(View.LAYER_TYPE_NONE, null)
-                windowManager?.removeViewImmediate(view)
+                try {
+                    windowManager?.removeView(view)
+                } catch (_: Throwable) {
+                    runCatching { windowManager?.removeViewImmediate(view) }
+                }
             }
-        } catch (_: Throwable) {
-            runCatching { if (view != null) windowManager?.removeView(view) }
         } finally {
             runCatching {
                 if (bmp != null && !bmp.isRecycled) {
@@ -464,6 +473,7 @@ class ForceStopAccessibilityService : AccessibilityService() {
         private const val HYDRATION_DEBOUNCE_MS = 100L
         private const val NEXT_APP_HANDOFF_MS = 50L
         private const val CURTAIN_FADE_DURATION_MS = 220L
+        private const val FALLBACK_OPAQUE_BG = 0xFF0D0D10.toInt()
 
         private val SETTINGS_PACKAGES = setOf(
             "com.android.tv.settings",
