@@ -13,7 +13,8 @@ data class RecentAppItem(
     val cardColorTop: Color,
     val cardColorBottom: Color,
     val iconBgColor: Color,
-    val isBrightCard: Boolean
+    val isBrightCard: Boolean,
+    val isLandscapeBanner: Boolean = false
 )
 
 data class RamSnapshot(

@@ -3,7 +3,6 @@ package com.example.ui
 import android.app.Application
 import android.os.SystemClock
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
@@ -13,7 +12,6 @@ import com.example.data.RamSnapshot
 import com.example.data.RecentAppItem
 import com.example.data.RecentAppsRepository
 import com.example.data.SafetyWhitelist
-import com.example.ui.components.FrostedSnapshotBackdrop
 import com.example.ui.deck.DeckPhysicsEngine
 import com.example.ui.deck.DeckTiming
 import kotlinx.coroutines.Job
@@ -27,7 +25,8 @@ data class SwitcherUiState(
     val isLoading: Boolean = true,
     val ramSnapshot: RamSnapshot = RamSnapshot(usedGb = 0f, totalGb = 1.5f, availableGb = 1.5f),
     val permissions: PermissionStatus = PermissionStatus(hasUsageStats = false, hasAccessibility = false),
-    val staticBackdrop: ImageBitmap? = null,
+    val backdropAccentTop: Color = Color(0xFF7C94EC),
+    val backdropAccentBottom: Color = Color(0xFFA876E0),
     val freedGb: Float = 0f,
     val toastMessage: String? = null,
     val shouldFinishActivity: Boolean = false
@@ -60,16 +59,13 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
             initialUsedGb = result.ramSnapshot.usedGb
 
             val activeItem = result.apps.getOrNull(result.initialFocusIndex)
-            val backdrop = FrostedSnapshotBackdrop.createStaticFrostedSnapshot(
-                accentTop = activeItem?.cardColorTop ?: Color(0xFF4A3E60),
-                accentBottom = activeItem?.cardColorBottom ?: Color(0xFF12121A)
-            )
 
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
                 ramSnapshot = result.ramSnapshot,
                 permissions = result.permissions,
-                staticBackdrop = backdrop,
+                backdropAccentTop = activeItem?.iconBgColor ?: Color(0xFF7C94EC),
+                backdropAccentBottom = activeItem?.cardColorBottom ?: Color(0xFFA876E0),
                 freedGb = 0f
             )
 

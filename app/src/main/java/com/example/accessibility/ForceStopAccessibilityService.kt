@@ -4,10 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -20,16 +20,14 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.example.data.SafetyWhitelist
-import com.example.ui.components.FrostedSnapshotBackdrop
 
 /**
  * Ultra-fast event-driven AccessibilityService for Android TV / Google TV Force Stop:
  *   App Info -> Force stop -> OK -> Back
  *
- * Covers Settings behind a 100% opaque (zero see-through) static frosted curtain
- * [WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY] with Apple tvOS-style
- * centered indicator ("Closing apps..." / "Closing [App Name]..."), smoothly dissolves
- * on completion (~220ms alpha 1.0 -> 0.0), and immediately removes & recycles views.
+ * - Never acquires WindowManager, adds overlay views, or touches snapshots in [onServiceConnected].
+ * - Covers System Settings behind a 100% opaque bright frosted [GradientDrawable] curtain
+ *   (zero tiny stretched bitmaps, zero recycled-bitmap risk) only while a Force-Stop queue runs.
  */
 class ForceStopAccessibilityService : AccessibilityService() {
 
@@ -53,57 +51,82 @@ class ForceStopAccessibilityService : AccessibilityService() {
 
     // Strict 800ms anti-hang safety timeout per step
     private val watchdogRunnable = Runnable {
-        if (currentStep != Step.IDLE) {
-            finishCurrentAndAdvance(issueBack = currentStep != Step.NAVIGATING_BACK)
+        try {
+            if (currentStep != Step.IDLE) {
+                finishCurrentAndAdvance(issueBack = currentStep != Step.NAVIGATING_BACK)
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error in watchdogRunnable", e)
+            forceCleanupAll(clearQueue = true)
         }
     }
 
     // Tight 100ms node-hydration retry if TV Settings fires window event before rows inflate
     private val hydrationRetryRunnable = Runnable {
-        if (currentStep == Step.WAITING_APP_INFO || currentStep == Step.WAITING_CONFIRM_DIALOG) {
-            evaluateActiveWindow()
+        try {
+            if (currentStep == Step.WAITING_APP_INFO || currentStep == Step.WAITING_CONFIRM_DIALOG) {
+                evaluateActiveWindow()
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error in hydrationRetryRunnable", e)
         }
     }
 
     override fun onServiceConnected() {
-        super.onServiceConnected()
-        windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
-        ForceStopQueue.attachService {
-            handler.post {
-                if (currentStep == Step.IDLE) {
-                    processNextRequest()
+        try {
+            super.onServiceConnected()
+            // Do NOT touch WindowManager, overlay views, or snapshots on bind.
+            ForceStopQueue.attachService {
+                handler.post {
+                    try {
+                        if (currentStep == Step.IDLE && ForceStopQueue.hasMorePending()) {
+                            processNextRequest()
+                        }
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Error handling queued Force-Stop request", e)
+                        forceCleanupAll(clearQueue = true)
+                    }
                 }
             }
-        }
-        if (currentStep == Step.IDLE) {
-            processNextRequest()
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error in onServiceConnected", e)
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (currentStep == Step.IDLE || activeRequest == null) return
-        val eventType = event?.eventType ?: return
-        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        ) {
-            return
-        }
+        try {
+            if (currentStep == Step.IDLE || activeRequest == null) return
+            val eventType = event?.eventType ?: return
+            if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            ) {
+                return
+            }
 
-        val pkgName = event.packageName?.toString()
-        if (pkgName != null && pkgName !in SETTINGS_PACKAGES) {
-            return
-        }
+            val pkgName = event.packageName?.toString()
+            if (pkgName != null && pkgName !in SETTINGS_PACKAGES) {
+                return
+            }
 
-        evaluateActiveWindow()
+            evaluateActiveWindow()
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error in onAccessibilityEvent", e)
+        }
     }
 
     override fun onInterrupt() {
-        forceCleanupAll(clearQueue = true)
+        try {
+            forceCleanupAll(clearQueue = true)
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error in onInterrupt", e)
+        }
     }
 
     override fun onDestroy() {
         try {
             forceCleanupAll(clearQueue = false)
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error in onDestroy", e)
         } finally {
             ForceStopQueue.detachService()
             super.onDestroy()
@@ -212,7 +235,14 @@ class ForceStopAccessibilityService : AccessibilityService() {
         activeRequest = null
 
         if (ForceStopQueue.hasMorePending()) {
-            handler.postDelayed({ processNextRequest() }, NEXT_APP_HANDOFF_MS)
+            handler.postDelayed({
+                try {
+                    processNextRequest()
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Error advancing to next Force-Stop app", e)
+                    forceCleanupAll(clearQueue = true)
+                }
+            }, NEXT_APP_HANDOFF_MS)
         } else {
             processNextRequest()
         }
@@ -234,7 +264,10 @@ class ForceStopAccessibilityService : AccessibilityService() {
     }
 
     private fun showOrUpdateOpaqueCurtain(labelText: String) {
-        val wm = windowManager ?: return
+        val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as? WindowManager)?.also {
+            windowManager = it
+        } ?: return
+
         isDissolvingCurtain = false
 
         val existing = curtainOverlayView
@@ -248,26 +281,29 @@ class ForceStopAccessibilityService : AccessibilityService() {
         }
 
         try {
-            // 100% opaque (RGB_565 + solid #0D0D10 base + bright frosted snapshot tint)
-            val opaqueBmp = runCatching {
-                FrostedSnapshotBackdrop.createStaticFrostedBitmap(fullyOpaque = true)
-            }.getOrNull()
+            // 100% opaque dark-luminous frosted radial gradient (zero Settings bleed-through, zero Bitmap)
+            val backdropGradient = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    0xFF2B243E.toInt(),
+                    0xFF1D1B2C.toInt(),
+                    0xFF0E0D15.toInt()
+                )
+            ).apply {
+                gradientType = GradientDrawable.RADIAL_GRADIENT
+                gradientRadius = 1100f
+                setGradientCenter(0.52f, 0.46f)
+            }
 
             val container = FrameLayout(this).apply {
-                if (opaqueBmp != null) {
-                    background = BitmapDrawable(resources, opaqueBmp).apply {
-                        alpha = 255
-                    }
-                } else {
-                    setBackgroundColor(FALLBACK_OPAQUE_BG)
-                }
+                background = backdropGradient
                 alpha = 1.0f
             }
 
             val pillBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(999f)
-                setColor(Color.argb(56, 255, 255, 255))
+                setColor(Color.argb(54, 255, 255, 255))
                 setStroke(dp(1f).toInt().coerceAtLeast(1), Color.argb(110, 255, 255, 255))
             }
 
@@ -278,11 +314,13 @@ class ForceStopAccessibilityService : AccessibilityService() {
                 val hPad = dp(24f).toInt()
                 val vPad = dp(13f).toInt()
                 setPadding(hPad, vPad, hPad, vPad)
+                elevation = dp(12f)
             }
             curtainPillView = pill
 
             val spinner = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
                 isIndeterminate = true
+                indeterminateDrawable?.setTint(Color.WHITE)
                 val size = dp(18f).toInt()
                 layoutParams = LinearLayout.LayoutParams(size, size).apply {
                     marginEnd = dp(12f).toInt()
@@ -319,7 +357,8 @@ class ForceStopAccessibilityService : AccessibilityService() {
 
             wm.addView(container, lp)
             curtainOverlayView = container
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error showing Force-Stop curtain", e)
             removeCurtainImmediately()
         }
     }
@@ -345,7 +384,8 @@ class ForceStopAccessibilityService : AccessibilityService() {
                     removeCurtainImmediately()
                 }
                 .start()
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error dissolving Force-Stop curtain", e)
             removeCurtainImmediately()
         }
     }
@@ -464,11 +504,11 @@ class ForceStopAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val STEP_TIMEOUT_MS = 800L
+        private const val TAG = "TVSwitcher"
+        private const val STEP_TIMEOUT_MS = 1800L
         private const val HYDRATION_DEBOUNCE_MS = 100L
         private const val NEXT_APP_HANDOFF_MS = 50L
         private const val CURTAIN_FADE_DURATION_MS = 220L
-        private const val FALLBACK_OPAQUE_BG = 0xFF0D0D10.toInt()
 
         private val SETTINGS_PACKAGES = setOf(
             "com.android.tv.settings",

@@ -19,7 +19,6 @@ import android.os.Process
 import android.provider.Settings
 import android.text.TextUtils
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.accessibility.ForceStopAccessibilityService
 import kotlinx.coroutines.Dispatchers
@@ -29,8 +28,9 @@ import kotlin.math.min
 
 /**
  * Fetches live RAM telemetry via ActivityManager.getMemoryInfo() and dynamically
- * discovers 10–20+ recent running apps via UsageStatsManager + PackageManager,
- * extracting real Android TV banners/icons and palette gradients.
+ * discovers 10-20+ recent running apps via UsageStatsManager + PackageManager +
+ * accessible ActivityManager task metadata, extracting uncropped TV banners/icons
+ * and soft brand-tinted frosted card palettes.
  */
 object RecentAppsRepository {
 
@@ -117,6 +117,7 @@ object RecentAppsRepository {
         val permissions = checkPermissions(context)
 
         val launchableMap = queryAllLaunchableApps(pm)
+        val taskMetadataMap = queryAccessibleTaskMetadata(context)
         val usageMap = LinkedHashMap<String, Long>()
         var detectedForegroundPkg: String? = preferredActivePackage
 
@@ -191,13 +192,14 @@ object RecentAppsRepository {
         }
 
         // Order deck so older background apps stack behind on the left and the most recent /
-        // active foreground app sits front-and-center (or near-front with next recent peeking right).
+        // active foreground app sits front-and-center.
         val mruOldestFirst = candidates.reversed()
         val items = mruOldestFirst.map { (pkg, appInfo, lastUsed) ->
             buildRecentAppItem(
                 pm = pm,
                 packageName = pkg,
                 appInfo = appInfo,
+                taskMeta = taskMetadataMap[pkg],
                 isActiveForeground = (pkg == detectedForegroundPkg),
                 lastUsedMs = lastUsed
             )
@@ -219,6 +221,36 @@ object RecentAppsRepository {
             permissions = permissions,
             activeForegroundPackage = detectedForegroundPkg
         )
+    }
+
+    private data class AccessibleTaskMeta(
+        val taskIcon: Bitmap?,
+        val primaryColor: Int?
+    )
+
+    private fun queryAccessibleTaskMetadata(context: Context): Map<String, AccessibleTaskMeta> {
+        val result = HashMap<String, AccessibleTaskMeta>()
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching
+            @Suppress("DEPRECATION")
+            val tasks = am.getRecentTasks(MAX_RECENT_APPS, ActivityManager.RECENT_IGNORE_UNAVAILABLE)
+            tasks?.forEach { taskInfo ->
+                val pkg = taskInfo.baseIntent?.component?.packageName
+                    ?: taskInfo.topActivity?.packageName
+                    ?: taskInfo.baseActivity?.packageName
+                if (!pkg.isNullOrBlank()) {
+                    val td = taskInfo.taskDescription
+                    @Suppress("DEPRECATION")
+                    val tdIcon = td?.icon?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                    val tdColor = td?.backgroundColor?.takeIf { it != 0 }
+                        ?: td?.primaryColor?.takeIf { it != 0 }
+                    if (tdIcon != null || tdColor != null) {
+                        result[pkg] = AccessibleTaskMeta(tdIcon, tdColor)
+                    }
+                }
+            }
+        }
+        return result
     }
 
     private fun queryAllLaunchableApps(pm: PackageManager): Map<String, ApplicationInfo> {
@@ -252,15 +284,21 @@ object RecentAppsRepository {
         pm: PackageManager,
         packageName: String,
         appInfo: ApplicationInfo,
+        taskMeta: AccessibleTaskMeta?,
         isActiveForeground: Boolean,
         lastUsedMs: Long
     ): RecentAppItem {
         val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
             .getOrDefault(packageName)
 
+        // Prefer official Android TV 16:9 banner via getApplicationBanner / getActivityBanner
         val rawBanner: Drawable? = runCatching {
-            pm.getApplicationBanner(appInfo)
+            pm.getApplicationBanner(packageName)
+                ?: pm.getApplicationBanner(appInfo)
                 ?: pm.getLeanbackLaunchIntentForPackage(packageName)?.component?.let {
+                    pm.getActivityBanner(it)
+                }
+                ?: pm.getLaunchIntentForPackage(packageName)?.component?.let {
                     pm.getActivityBanner(it)
                 }
         }.getOrNull()
@@ -268,11 +306,18 @@ object RecentAppsRepository {
         val rawIcon: Drawable? = runCatching { pm.getApplicationIcon(appInfo) }.getOrNull()
 
         // Keep bitmaps strictly bounded for 1.5 GB RAM Chromecast with Google TV HD
-        val bannerBmp = rawBanner?.let { drawableToScaledBitmap(it, 384, 216) }
-        val iconBmp = rawIcon?.let { drawableToScaledBitmap(it, 128, 128) }
+        val bannerBmp = rawBanner?.let { drawableToScaledBitmap(it, 480, 270) }
+        val iconBmp = rawIcon?.let { drawableToScaledBitmap(it, 160, 160) }
+            ?: taskMeta?.taskIcon?.let { scaleBitmapIfNeeded(it, 160, 160) }
 
-        val sampleSource = bannerBmp ?: iconBmp
-        val (topColor, bottomColor, badgeColor, isBright) = extractCardPalette(sampleSource)
+        val isLandscapeBanner = bannerBmp != null && bannerBmp.width > bannerBmp.height
+
+        val sampleSource = if (isLandscapeBanner) bannerBmp else (iconBmp ?: bannerBmp)
+        val (topColor, bottomColor, badgeColor, isBright) = extractCardPalette(
+            bitmap = sampleSource,
+            isLandscapeBanner = isLandscapeBanner,
+            fallbackTaskColor = taskMeta?.primaryColor
+        )
 
         return RecentAppItem(
             packageName = packageName,
@@ -284,21 +329,18 @@ object RecentAppsRepository {
             cardColorTop = topColor,
             cardColorBottom = bottomColor,
             iconBgColor = badgeColor,
-            isBrightCard = isBright
+            isBrightCard = isBright,
+            isLandscapeBanner = isLandscapeBanner
         )
     }
 
     private fun drawableToScaledBitmap(drawable: Drawable, maxW: Int, maxH: Int): Bitmap? {
         return runCatching {
-            if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            if (drawable is BitmapDrawable) {
                 val src = drawable.bitmap
-                if (src.width <= maxW && src.height <= maxH) {
-                    return@runCatching src
+                if (src != null && !src.isRecycled && src.width > 0 && src.height > 0) {
+                    return@runCatching scaleBitmapIfNeeded(src, maxW, maxH)
                 }
-                val scale = min(maxW.toFloat() / src.width, maxH.toFloat() / src.height)
-                val targetW = max(1, (src.width * scale).toInt())
-                val targetH = max(1, (src.height * scale).toInt())
-                return@runCatching Bitmap.createScaledBitmap(src, targetW, targetH, true)
             }
             val intrinsicW = drawable.intrinsicWidth.takeIf { it > 0 } ?: maxW
             val intrinsicH = drawable.intrinsicHeight.takeIf { it > 0 } ?: maxH
@@ -313,6 +355,16 @@ object RecentAppsRepository {
         }.getOrNull()
     }
 
+    private fun scaleBitmapIfNeeded(src: Bitmap, maxW: Int, maxH: Int): Bitmap {
+        if (src.width <= maxW && src.height <= maxH) {
+            return src.copy(src.config ?: Bitmap.Config.ARGB_8888, false) ?: src
+        }
+        val scale = min(maxW.toFloat() / src.width, maxH.toFloat() / src.height)
+        val targetW = max(1, (src.width * scale).toInt())
+        val targetH = max(1, (src.height * scale).toInt())
+        return Bitmap.createScaledBitmap(src, targetW, targetH, true)
+    }
+
     private data class CardPalette(
         val top: Color,
         val bottom: Color,
@@ -320,60 +372,92 @@ object RecentAppsRepository {
         val isBright: Boolean
     )
 
-    private fun extractCardPalette(bitmap: Bitmap?): CardPalette {
-        if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) {
-            return CardPalette(
-                top = Color(0xFF211C30),
-                bottom = Color(0xFF100E18),
-                badge = Color(0xFF1A1726),
-                isBright = false
-            )
-        }
+    private fun extractCardPalette(
+        bitmap: Bitmap?,
+        isLandscapeBanner: Boolean,
+        fallbackTaskColor: Int?
+    ): CardPalette {
+        var r = 104
+        var g = 112
+        var b = 152
+        var hasSample = false
 
-        val w = bitmap.width
-        val h = bitmap.height
-        var sumR = 0L
-        var sumG = 0L
-        var sumB = 0L
-        var count = 0
+        if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+            val w = bitmap.width
+            val h = bitmap.height
+            var sumR = 0L
+            var sumG = 0L
+            var sumB = 0L
+            var count = 0
 
-        val stepX = max(1, w / 8)
-        val stepY = max(1, h / 8)
-        for (y in 0 until h step stepY) {
-            for (x in 0 until w step stepX) {
-                val px = bitmap.getPixel(x, y)
-                val a = AndroidColor.alpha(px)
-                if (a > 120) {
-                    sumR += AndroidColor.red(px)
-                    sumG += AndroidColor.green(px)
-                    sumB += AndroidColor.blue(px)
-                    count++
+            val stepX = max(1, w / 8)
+            val stepY = max(1, h / 8)
+            for (y in 0 until h step stepY) {
+                for (x in 0 until w step stepX) {
+                    // For landscape banners, weight border edges heavily so Fit letterboxing blends seamlessly
+                    val isEdge = y == 0 || y >= h - stepY || x == 0 || x >= w - stepX
+                    if (isLandscapeBanner && !isEdge) continue
+                    val px = bitmap.getPixel(x, y)
+                    val a = AndroidColor.alpha(px)
+                    if (a > 120) {
+                        sumR += AndroidColor.red(px)
+                        sumG += AndroidColor.green(px)
+                        sumB += AndroidColor.blue(px)
+                        count++
+                    }
                 }
+            }
+
+            if (count > 0) {
+                r = (sumR / count).toInt().coerceIn(0, 255)
+                g = (sumG / count).toInt().coerceIn(0, 255)
+                b = (sumB / count).toInt().coerceIn(0, 255)
+                hasSample = true
             }
         }
 
-        if (count == 0) {
+        if (!hasSample && fallbackTaskColor != null) {
+            r = AndroidColor.red(fallbackTaskColor)
+            g = AndroidColor.green(fallbackTaskColor)
+            b = AndroidColor.blue(fallbackTaskColor)
+            hasSample = true
+        }
+
+        if (!hasSample) {
             return CardPalette(
-                top = Color(0xFF211C30),
-                bottom = Color(0xFF100E18),
-                badge = Color(0xFF1A1726),
+                top = Color(0xFF28233B),
+                bottom = Color(0xFF141220),
+                badge = Color(0xFF342E4C),
                 isBright = false
             )
         }
 
-        val r = (sumR / count).toInt().coerceIn(0, 255)
-        val g = (sumG / count).toInt().coerceIn(0, 255)
-        val b = (sumB / count).toInt().coerceIn(0, 255)
         val luma = 0.299f * r + 0.587f * g + 0.114f * b
         val isBright = luma > 185f
 
-        val topR = (r * 0.42f + 22f).toInt().coerceIn(14, 245)
-        val topG = (g * 0.42f + 20f).toInt().coerceIn(14, 245)
-        val topB = (b * 0.42f + 28f).toInt().coerceIn(18, 250)
+        if (isLandscapeBanner) {
+            val edgeColor = Color(r, g, b)
+            val botColor = Color(
+                (r * 0.86f).toInt().coerceIn(0, 255),
+                (g * 0.86f).toInt().coerceIn(0, 255),
+                (b * 0.86f).toInt().coerceIn(0, 255)
+            )
+            return CardPalette(
+                top = edgeColor,
+                bottom = botColor,
+                badge = edgeColor,
+                isBright = isBright
+            )
+        }
 
-        val botR = (r * 0.22f + 10f).toInt().coerceIn(8, 225)
-        val botG = (g * 0.22f + 10f).toInt().coerceIn(8, 225)
-        val botB = (b * 0.22f + 16f).toInt().coerceIn(12, 232)
+        // Rich brand-tinted frosted glass gradient for centered icon cards
+        val topR = (r * 0.46f + 28f).toInt().coerceIn(18, 228)
+        val topG = (g * 0.46f + 24f).toInt().coerceIn(18, 228)
+        val topB = (b * 0.46f + 36f).toInt().coerceIn(22, 236)
+
+        val botR = (r * 0.24f + 12f).toInt().coerceIn(10, 195)
+        val botG = (g * 0.24f + 12f).toInt().coerceIn(10, 195)
+        val botB = (b * 0.24f + 18f).toInt().coerceIn(14, 205)
 
         return CardPalette(
             top = Color(topR, topG, topB),
