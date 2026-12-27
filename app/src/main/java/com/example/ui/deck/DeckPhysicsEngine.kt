@@ -192,7 +192,7 @@ class DeckPhysicsEngine {
         val minCard = 320f * density
         val maxCard = 520f * density
         cardWidthPx = (widthPx * 0.36f).coerceIn(minCard, maxCard)
-        cardHeightPx = cardWidthPx * 0.61f
+        cardHeightPx = cardWidthPx * (9f / 16f)
     }
 
     fun startOpeningEntry(
@@ -269,7 +269,8 @@ class DeckPhysicsEngine {
     }
 
     fun updateRamTarget(newUsedGb: Float) {
-        ramSpring.target = newUsedGb
+        ramSpring.snap(newUsedGb)
+        animatedRamUsedGb = newUsedGb
     }
 
     fun handleDirectionalMove(newDirection: Int, targetIndex: Int, nowMs: Long) {

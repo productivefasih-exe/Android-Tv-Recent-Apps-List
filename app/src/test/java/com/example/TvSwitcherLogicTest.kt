@@ -1,6 +1,7 @@
 package com.example
 
 import androidx.compose.ui.graphics.Color
+import com.example.data.ClearedAppsStore
 import com.example.data.RecentAppItem
 import com.example.data.SafetyWhitelist
 import com.example.ui.deck.DeckPhysicsEngine
@@ -57,7 +58,22 @@ class TvSwitcherLogicTest {
     }
 
     @Test
-    fun `deck supports 20 apps and auto-focuses active foreground index`() {
+    fun `cleared timestamps exclude stale events and only allow genuinely relaunched apps`() {
+        val cleared = mapOf(
+            "com.spotify.tv.android" to 5_000L,
+            "com.google.android.youtube.tv" to 5_000L
+        )
+        // Old or equal timestamp stays excluded
+        assertTrue(ClearedAppsStore.shouldExclude("com.spotify.tv.android", 4_999L, cleared))
+        assertTrue(ClearedAppsStore.shouldExclude("com.spotify.tv.android", 5_000L, cleared))
+        // Launched AFTER clear timestamp reappears
+        assertFalse(ClearedAppsStore.shouldExclude("com.spotify.tv.android", 5_001L, cleared))
+        // Never cleared app always appears
+        assertFalse(ClearedAppsStore.shouldExclude("com.apple.atve.androidtv.appletv", 1_000L, cleared))
+    }
+
+    @Test
+    fun `deck supports 20 apps, strict 16_9 aspect ratio, and auto-focuses active foreground index`() {
         val engine = DeckPhysicsEngine()
         engine.updateViewport(1920f, 1080f, 2f)
         val apps = (0 until 20).map { fakeApp(it) }
@@ -72,6 +88,7 @@ class TvSwitcherLogicTest {
         assertEquals(20, engine.cardSlots.size)
         assertEquals(14, engine.activeIndex)
         assertFalse(engine.showEmptyState)
+        assertEquals(9f / 16f, engine.cardHeightPx / engine.cardWidthPx, 0.001f)
 
         // Far-left card beyond -5.5 offset should cleanly fade out so it does not clutter Trash
         val deepLeftPose = engine.computeSymmetricalPose(-6.0f, 0f, engine.cardWidthPx)

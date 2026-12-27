@@ -2,11 +2,11 @@ package com.example.ui
 
 import android.app.Application
 import android.os.SystemClock
-import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.accessibility.ForceStopQueue
+import com.example.data.ClearedAppsStore
 import com.example.data.PermissionStatus
 import com.example.data.RamSnapshot
 import com.example.data.RecentAppItem
@@ -23,10 +23,9 @@ import kotlinx.coroutines.launch
 
 data class SwitcherUiState(
     val isLoading: Boolean = true,
-    val ramSnapshot: RamSnapshot = RamSnapshot(usedGb = 0f, totalGb = 1.5f, availableGb = 1.5f),
+    val ramSnapshot: RamSnapshot = RamSnapshot(usedGb = 0f, totalGb = 0f, availableGb = 0f),
     val permissions: PermissionStatus = PermissionStatus(hasUsageStats = false, hasAccessibility = false),
-    val backdropAccentTop: Color = Color(0xFF7C94EC),
-    val backdropAccentBottom: Color = Color(0xFFA876E0),
+    val isCrossWindowBlurEnabled: Boolean = false,
     val freedGb: Float = 0f,
     val toastMessage: String? = null,
     val shouldFinishActivity: Boolean = false
@@ -36,20 +35,30 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
 
     val physics = DeckPhysicsEngine()
 
-    private val _uiState = MutableStateFlow(SwitcherUiState())
+    private val _uiState = MutableStateFlow(
+        SwitcherUiState(ramSnapshot = RecentAppsRepository.readMemoryInfo(application))
+    )
     val uiState: StateFlow<SwitcherUiState> = _uiState.asStateFlow()
 
-    private var initialUsedGb: Float = 0f
+    private var initialUsedGb: Float = _uiState.value.ramSnapshot.usedGb
     private var lastArrowDownMs: Long = 0L
     private var toastJob: Job? = null
     private var ramPollingJob: Job? = null
+    private var ramRefreshAfterStopJob: Job? = null
     private var chromeTimerJob: Job? = null
     private var batchFinishJob: Job? = null
+    private var wasForceStopRunning: Boolean = false
 
     init {
         refreshApps(preferredActivePackage = null)
         startRamPolling()
         observeForceStopProgress()
+    }
+
+    fun setCrossWindowBlurEnabled(enabled: Boolean) {
+        if (_uiState.value.isCrossWindowBlurEnabled != enabled) {
+            _uiState.value = _uiState.value.copy(isCrossWindowBlurEnabled = enabled)
+        }
     }
 
     fun refreshApps(preferredActivePackage: String?) {
@@ -58,14 +67,10 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
             val result = RecentAppsRepository.discoverRecentApps(ctx, preferredActivePackage)
             initialUsedGb = result.ramSnapshot.usedGb
 
-            val activeItem = result.apps.getOrNull(result.initialFocusIndex)
-
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
                 ramSnapshot = result.ramSnapshot,
                 permissions = result.permissions,
-                backdropAccentTop = activeItem?.iconBgColor ?: Color(0xFF7C94EC),
-                backdropAccentBottom = activeItem?.cardColorBottom ?: Color(0xFFA876E0),
                 freedGb = 0f
             )
 
@@ -259,22 +264,15 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
         val now = SystemClock.uptimeMillis()
         val removed = physics.closeSingleCard(idx, now) ?: return
 
+        // Persist cleared timestamp immediately so UsageStatsManager never resurrects this app
+        ClearedAppsStore.recordCleared(ctx, removed.packageName)
+
         if (RecentAppsRepository.isAccessibilityServiceEnabled(ctx)) {
             ForceStopQueue.enqueue(ctx, listOf(removed.packageName), isBatchMode = false)
         } else {
             RecentAppsRepository.softKillBackground(ctx, removed.packageName)
             showToast(ctx.getString(R.string.force_stopping_format, removed.appName))
-        }
-
-        viewModelScope.launch {
-            delay(260L)
-            val updatedRam = RecentAppsRepository.readMemoryInfo(ctx)
-            val freed = (initialUsedGb - updatedRam.usedGb).coerceAtLeast(0f)
-            _uiState.value = _uiState.value.copy(
-                ramSnapshot = updatedRam,
-                freedGb = freed
-            )
-            physics.updateRamTarget(updatedRam.usedGb)
+            scheduleRealRamRefresh(delayMs = 500L)
         }
     }
 
@@ -288,10 +286,14 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
         val (removedItems, totalMs) = physics.startClearAllWave(now)
 
         val packages = removedItems.map { it.packageName }
+        // Persist cleared timestamps for all cleared apps immediately
+        ClearedAppsStore.recordClearedBatch(ctx, packages)
+
         if (RecentAppsRepository.isAccessibilityServiceEnabled(ctx)) {
             ForceStopQueue.enqueue(ctx, packages, isBatchMode = true)
         } else {
             packages.forEach { RecentAppsRepository.softKillBackground(ctx, it) }
+            scheduleRealRamRefresh(delayMs = 500L)
         }
 
         batchFinishJob = viewModelScope.launch {
@@ -304,18 +306,29 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
             val remaining = (totalMs - DeckTiming.CLEAR_ALL_MIDWAY_MS).coerceAtLeast(16L)
             delay(remaining)
 
-            val updatedRam = RecentAppsRepository.readMemoryInfo(ctx)
-            val freed = (initialUsedGb - updatedRam.usedGb).coerceAtLeast(0f)
-            _uiState.value = _uiState.value.copy(
-                ramSnapshot = updatedRam,
-                freedGb = freed
-            )
-            physics.updateRamTarget(updatedRam.usedGb)
+            updateRealMemoryNow(ctx)
             physics.isAnimatingBatch = false
             physics.showEmptyState = true
-            // Keep subtle frosted backdrop for minimalist "No Recent Apps" empty state
             physics.beginBackdropDissipation(0L, SystemClock.uptimeMillis())
         }
+    }
+
+    private fun scheduleRealRamRefresh(delayMs: Long) {
+        ramRefreshAfterStopJob?.cancel()
+        ramRefreshAfterStopJob = viewModelScope.launch {
+            delay(delayMs)
+            updateRealMemoryNow(getApplication())
+        }
+    }
+
+    private fun updateRealMemoryNow(ctx: Application) {
+        val updatedRam = RecentAppsRepository.readMemoryInfo(ctx)
+        val freed = (initialUsedGb - updatedRam.usedGb).coerceAtLeast(0f)
+        _uiState.value = _uiState.value.copy(
+            ramSnapshot = updatedRam,
+            freedGb = freed
+        )
+        physics.updateRamTarget(updatedRam.usedGb)
     }
 
     private fun startRamPolling() {
@@ -323,7 +336,7 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
         ramPollingJob = viewModelScope.launch {
             val ctx = getApplication<Application>()
             while (true) {
-                delay(1200L)
+                delay(1500L)
                 val ram = RecentAppsRepository.readMemoryInfo(ctx)
                 val perms = RecentAppsRepository.checkPermissions(ctx)
                 _uiState.value = _uiState.value.copy(
@@ -337,16 +350,15 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
 
     private fun observeForceStopProgress() {
         viewModelScope.launch {
-            val ctx = getApplication<Application>()
             ForceStopQueue.progress.collect { prog ->
-                if (prog.lastStoppedPackage != null) {
-                    val ram = RecentAppsRepository.readMemoryInfo(ctx)
-                    val freed = (initialUsedGb - ram.usedGb).coerceAtLeast(0f)
-                    _uiState.value = _uiState.value.copy(
-                        ramSnapshot = ram,
-                        freedGb = freed
-                    )
-                    physics.updateRamTarget(ram.usedGb)
+                if (prog.isRunning) {
+                    wasForceStopRunning = true
+                } else if (wasForceStopRunning) {
+                    wasForceStopRunning = false
+                    // Refresh real OS memInfo 500ms AFTER the Force-Stop queue actually finishes
+                    scheduleRealRamRefresh(delayMs = 500L)
+                } else if (prog.lastStoppedPackage != null) {
+                    scheduleRealRamRefresh(delayMs = 500L)
                 }
             }
         }

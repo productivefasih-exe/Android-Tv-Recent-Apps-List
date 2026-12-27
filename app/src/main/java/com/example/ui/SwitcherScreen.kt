@@ -45,12 +45,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -83,6 +80,7 @@ import com.example.ui.theme.EmeraldGlow
 import java.util.Locale
 
 private val TvSpringEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val CardShadowColor = Color(0x33000000)
 
 @Composable
 fun SwitcherScreen(
@@ -169,15 +167,14 @@ fun SwitcherScreen(
             physics.updateViewport(viewportWidthPx, viewportHeightPx, density.density)
         }
 
-        // 1. Hardware-accelerated luminous frosted glass backdrop
+        // 1. Subtle scrim over real Android 12+ cross-window blur (no fake painted overlay)
         val effectiveBackdropAlpha = if (physics.showEmptyState && physics.cardSlots.isEmpty()) {
-            0.90f
+            1f
         } else {
             physics.backdropAlpha.coerceIn(0f, 1f)
         }
         FrostedBackdropLayer(
-            accentTop = uiState.backdropAccentTop,
-            accentBottom = uiState.backdropAccentBottom,
+            isCrossWindowBlurEnabled = uiState.isCrossWindowBlurEnabled,
             backdropAlpha = effectiveBackdropAlpha
         )
 
@@ -188,7 +185,7 @@ fun SwitcherScreen(
                 .fillMaxSize()
                 .padding(start = 68.dp, end = 68.dp, top = 44.dp, bottom = 36.dp)
         ) {
-            // Header: Staggered "Recent Apps" + Glassy RAM Pill
+            // Header: Staggered "Recent Apps" + 100% Real System RAM Pill
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -206,7 +203,7 @@ fun SwitcherScreen(
                 )
 
                 RamCapsulePill(
-                    usedGb = physics.animatedRamUsedGb,
+                    usedGb = uiState.ramSnapshot.usedGb,
                     totalGb = uiState.ramSnapshot.totalGb,
                     visible = physics.chromeVisible
                 )
@@ -235,7 +232,7 @@ fun SwitcherScreen(
                         onClick = onTrashClick
                     )
 
-                    // Active Stacked App Cards
+                    // Active Stacked App Cards (strict 16:9)
                     val cardWidthDp = with(density) { physics.cardWidthPx.toDp() }
                     val cardHeightDp = with(density) { physics.cardHeightPx.toDp() }
 
@@ -492,7 +489,7 @@ private fun StackedAppCardSlot(
                 alpha = slot.renderOpacity
             }
     ) {
-        // Small Rounded Icon + Title Above Card: updated immediately (0ms delay) on focus change
+        // Small rounded icon (ContentScale.Fit + 4.dp padding) + app name updated immediately on focus
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -503,20 +500,19 @@ private fun StackedAppCardSlot(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .width(38.dp)
-                    .height(26.dp)
-                    .clip(RoundedCornerShape(7.dp))
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(
                         if (isFocused) {
-                            slot.item.iconBgColor.copy(alpha = 0.44f)
+                            slot.item.iconBgColor.copy(alpha = 0.48f)
                         } else {
-                            slot.item.iconBgColor.copy(alpha = 0.24f)
+                            slot.item.iconBgColor.copy(alpha = 0.28f)
                         }
                     )
                     .border(
                         width = 1.dp,
-                        color = if (isFocused) Color.White.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.24f),
-                        shape = RoundedCornerShape(7.dp)
+                        color = if (isFocused) Color.White.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(8.dp)
                     )
                     .padding(4.dp)
             ) {
@@ -543,7 +539,7 @@ private fun StackedAppCardSlot(
             }
         }
 
-        // Main App Card Surface with permanent 24.dp rounded corners and instant hover shadow
+        // Single clean rounded card container with one subtle native shadow
         AppCardBody(
             item = slot.item,
             isFocused = isFocused,
@@ -595,140 +591,90 @@ private fun AppCardBody(
     onClick: () -> Unit
 ) {
     val cardShape = RoundedCornerShape(24.dp)
-    val borderColor = if (isFocused) Color.White.copy(alpha = 0.52f) else Color.White.copy(alpha = 0.16f)
+    val borderColor = if (isFocused) Color.White.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f)
+    val cardElevation = if (isFocused) 12.dp else 4.dp
 
+    // ONE single, clean, smooth rounded card container with uniform 24.dp radius
+    // and ONE subtle native shadow (zero stacked shadow rectangles).
     Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
             }
-            // Instantaneous rounded drop-shadow drawn directly behind every card (0ms lag)
-            .drawBehind {
-                val radiusPx = 24.dp.toPx()
-                val layers = if (isFocused) 5 else 3
-                val maxSpread = if (isFocused) 26.dp.toPx() else 12.dp.toPx()
-                val yOffsetStep = if (isFocused) 3.dp.toPx() else 1.5.dp.toPx()
-                val baseAlpha = if (isFocused) 0.15f else 0.09f
-
-                for (i in layers downTo 1) {
-                    val t = i.toFloat() / layers.toFloat()
-                    val spread = maxSpread * t
-                    val dy = yOffsetStep * i
-                    val layerAlpha = baseAlpha * (1f - t * 0.55f)
-                    drawRoundRect(
-                        color = Color.Black.copy(alpha = layerAlpha),
-                        topLeft = Offset(-spread * 0.5f, -spread * 0.25f + dy),
-                        size = Size(size.width + spread, size.height + spread),
-                        cornerRadius = CornerRadius(radiusPx + spread * 0.35f, radiusPx + spread * 0.35f)
-                    )
+            .shadow(
+                elevation = cardElevation,
+                shape = cardShape,
+                clip = true,
+                ambientColor = CardShadowColor,
+                spotColor = CardShadowColor
+            )
+            .clip(cardShape)
+            .background(
+                if (item.isLandscapeBanner) {
+                    Brush.verticalGradient(listOf(item.cardColorTop, item.cardColorBottom))
+                } else {
+                    Brush.linearGradient(listOf(item.cardColorTop, item.cardColorBottom))
                 }
-            }
+            )
+            .border(1.dp, borderColor, cardShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .testTag("app_card_${item.packageName}")
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(cardShape)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(item.cardColorTop, item.cardColorBottom)
-                    )
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onClick
-                )
-                .testTag("app_card_${item.packageName}")
-        ) {
-            // Uncropped 16:9 TV Banner (ContentScale.Fit so Spotify & TV logos are never cut off)
-            // or centered square/round Icon over matched dominant-color frosted backdrop.
-            val banner = item.bannerBitmap
-            val icon = item.iconBitmap
-            if (banner != null && item.isLandscapeBanner) {
+        val banner = item.bannerBitmap
+        val icon = item.iconBitmap
+        if (banner != null && item.isLandscapeBanner) {
+            // Uncropped landscape TV banner matched to its exact edge background color
+            Image(
+                bitmap = banner,
+                contentDescription = item.appName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = logoScale
+                        scaleY = logoScale
+                    }
+            )
+        } else {
+            val centeredAsset = icon ?: banner
+            if (centeredAsset != null) {
+                // Centered square/round icon with generous padding over dark tinted frosted card
                 Image(
-                    bitmap = banner,
+                    bitmap = centeredAsset,
                     contentDescription = item.appName,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(cardShape)
+                        .padding(36.dp)
                         .graphicsLayer {
                             scaleX = logoScale
                             scaleY = logoScale
                         }
                 )
             } else {
-                val centeredAsset = icon ?: banner
-                if (centeredAsset != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        item.iconBgColor.copy(alpha = 0.28f),
-                                        Color.White.copy(alpha = 0.08f),
-                                        Color.Transparent
-                                    )
-                                )
-                            )
-                    )
-
-                    Image(
-                        bitmap = centeredAsset,
-                        contentDescription = item.appName,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(44.dp)
-                            .graphicsLayer {
-                                scaleX = logoScale
-                                scaleY = logoScale
-                            }
-                    )
-                } else {
-                    Text(
-                        text = item.appName,
-                        color = if (item.isBrightCard) Color(0xFF14141F) else Color.White,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            // Specular top-left glass sheen matching .app-card::before
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.12f),
-                                Color.Transparent,
-                                Color(0xFF786EA0).copy(alpha = 0.12f)
-                            )
-                        )
-                    )
-            )
-
-            // Depth dimming for back-stacked cards
-            if (brightness < 0.995f) {
-                val dimAlpha = (1f - brightness).coerceIn(0f, 0.45f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = dimAlpha))
+                Text(
+                    text = item.appName,
+                    color = if (item.isBrightCard) Color(0xFF14141F) else Color.White,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
+        }
 
-            // Crisp rounded inner rim drawn last inside clipped bounds
+        // Depth dimming for back-stacked cards
+        if (brightness < 0.995f) {
+            val dimAlpha = (1f - brightness).coerceIn(0f, 0.42f)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .border(1.dp, borderColor, cardShape)
+                    .background(Color.Black.copy(alpha = dimAlpha))
             )
         }
     }

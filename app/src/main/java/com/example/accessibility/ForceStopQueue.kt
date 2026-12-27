@@ -58,6 +58,9 @@ object ForceStopQueue {
         }
         if (filtered.isEmpty()) return
 
+        // Persist cleared timestamps immediately so old UsageStatsManager events never resurrect them
+        com.example.data.ClearedAppsStore.recordClearedBatch(context, filtered)
+
         // Immediate silent background trim
         filtered.forEach { pkg -> RecentAppsRepository.softKillBackground(context, pkg) }
 

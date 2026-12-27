@@ -27,10 +27,9 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Fetches live RAM telemetry via ActivityManager.getMemoryInfo() and dynamically
- * discovers 10-20+ recent running apps via UsageStatsManager + PackageManager +
- * accessible ActivityManager task metadata, extracting uncropped TV banners/icons
- * and soft brand-tinted frosted card palettes.
+ * Fetches 100% real live RAM telemetry via ActivityManager.getMemoryInfo() and dynamically
+ * discovers recent running apps via UsageStatsManager + PackageManager, strictly filtering out
+ * any package whose latest launch event is <= its persisted cleared timestamp.
  */
 object RecentAppsRepository {
 
@@ -50,7 +49,7 @@ object RecentAppsRepository {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        val totalGb = (info.totalMem / BYTES_PER_GB).toFloat().coerceAtLeast(0.5f)
+        val totalGb = (info.totalMem / BYTES_PER_GB).toFloat().coerceAtLeast(0f)
         val availGb = (info.availMem / BYTES_PER_GB).toFloat().coerceIn(0f, totalGb)
         val usedGb = (totalGb - availGb).coerceIn(0f, totalGb)
         return RamSnapshot(usedGb = usedGb, totalGb = totalGb, availableGb = availGb)
@@ -113,6 +112,7 @@ object RecentAppsRepository {
     ): DiscoveryResult = withContext(Dispatchers.IO) {
         val pm = context.packageManager
         val dynamicProtected = SafetyWhitelist.collectDynamicProtectedPackages(context)
+        val clearedTimestamps = ClearedAppsStore.loadAll(context)
         val ram = readMemoryInfo(context)
         val permissions = checkPermissions(context)
 
@@ -130,7 +130,6 @@ object RecentAppsRepository {
                 // 1. Reconstruct exact foreground transition order via UsageEvents
                 val events = usm.queryEvents(start, now)
                 val event = UsageEvents.Event()
-                var latestForegroundTime = 0L
                 while (events.hasNextEvent()) {
                     events.getNextEvent(event)
                     val isForegroundEvent =
@@ -142,13 +141,6 @@ object RecentAppsRepository {
                         val prev = usageMap[pkg] ?: 0L
                         if (event.timeStamp > prev) {
                             usageMap[pkg] = event.timeStamp
-                        }
-                        if (!SafetyWhitelist.isProtected(pkg, context.packageName, dynamicProtected) &&
-                            launchableMap.containsKey(pkg) &&
-                            event.timeStamp >= latestForegroundTime
-                        ) {
-                            latestForegroundTime = event.timeStamp
-                            detectedForegroundPkg = pkg
                         }
                     }
                 }
@@ -167,12 +159,28 @@ object RecentAppsRepository {
             }
         }
 
-        // Filter to non-whitelisted, launchable apps
-        val candidates = if (usageMap.isNotEmpty()) {
+        // Remove cleared apps whose latest event is <= clearedTimestamps[pkg],
+        // and clean up entries for apps genuinely relaunched AFTER being cleared.
+        val relaunched = ArrayList<String>()
+        if (usageMap.isNotEmpty()) {
+            usageMap.forEach { (pkg, lastUsed) ->
+                val clearedAt = clearedTimestamps[pkg]
+                if (clearedAt != null && lastUsed > clearedAt) {
+                    relaunched.add(pkg)
+                }
+            }
+            if (relaunched.isNotEmpty()) {
+                ClearedAppsStore.pruneRelaunched(context, relaunched)
+            }
+        }
+
+        // Filter to non-whitelisted, launchable, non-cleared apps
+        val candidates = if (permissions.hasUsageStats) {
             usageMap.entries
-                .filter { (pkg, _) ->
+                .filter { (pkg, lastUsed) ->
                     launchableMap.containsKey(pkg) &&
-                        !SafetyWhitelist.isProtected(pkg, context.packageName, dynamicProtected)
+                        !SafetyWhitelist.isProtected(pkg, context.packageName, dynamicProtected) &&
+                        !ClearedAppsStore.shouldExclude(pkg, lastUsed, clearedTimestamps)
                 }
                 .sortedByDescending { it.value }
                 .take(MAX_RECENT_APPS)
@@ -182,13 +190,20 @@ object RecentAppsRepository {
                 }
         } else {
             // Fallback when Usage Access hasn't been granted yet: show installed user TV apps
+            // while still respecting any packages cleared during this session.
             launchableMap.entries
                 .filter { (pkg, _) ->
-                    !SafetyWhitelist.isProtected(pkg, context.packageName, dynamicProtected)
+                    !SafetyWhitelist.isProtected(pkg, context.packageName, dynamicProtected) &&
+                        !clearedTimestamps.containsKey(pkg)
                 }
                 .sortedBy { pm.getApplicationLabel(it.value).toString().lowercase() }
                 .take(MAX_RECENT_APPS)
                 .map { (pkg, appInfo) -> Triple(pkg, appInfo, 0L) }
+        }
+
+        // Pick active foreground package only from surviving (non-cleared) candidates
+        if (detectedForegroundPkg == null || candidates.none { it.first == detectedForegroundPkg }) {
+            detectedForegroundPkg = candidates.firstOrNull()?.first
         }
 
         // Order deck so older background apps stack behind on the left and the most recent /
@@ -306,9 +321,9 @@ object RecentAppsRepository {
         val rawIcon: Drawable? = runCatching { pm.getApplicationIcon(appInfo) }.getOrNull()
 
         // Keep bitmaps strictly bounded for 1.5 GB RAM Chromecast with Google TV HD
-        val bannerBmp = rawBanner?.let { drawableToScaledBitmap(it, 480, 270) }
-        val iconBmp = rawIcon?.let { drawableToScaledBitmap(it, 160, 160) }
-            ?: taskMeta?.taskIcon?.let { scaleBitmapIfNeeded(it, 160, 160) }
+        val bannerBmp = rawBanner?.let { drawableToScaledBitmap(it, 640, 360) }
+        val iconBmp = rawIcon?.let { drawableToScaledBitmap(it, 192, 192) }
+            ?: taskMeta?.taskIcon?.let { scaleBitmapIfNeeded(it, 192, 192) }
 
         val isLandscapeBanner = bannerBmp != null && bannerBmp.width > bannerBmp.height
 
@@ -377,9 +392,9 @@ object RecentAppsRepository {
         isLandscapeBanner: Boolean,
         fallbackTaskColor: Int?
     ): CardPalette {
-        var r = 104
-        var g = 112
-        var b = 152
+        var r = 36
+        var g = 34
+        var b = 46
         var hasSample = false
 
         if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
@@ -394,7 +409,7 @@ object RecentAppsRepository {
             val stepY = max(1, h / 8)
             for (y in 0 until h step stepY) {
                 for (x in 0 until w step stepX) {
-                    // For landscape banners, weight border edges heavily so Fit letterboxing blends seamlessly
+                    // For landscape banners, sample strictly from border edges so Fit matches seamlessly
                     val isEdge = y == 0 || y >= h - stepY || x == 0 || x >= w - stepX
                     if (isLandscapeBanner && !isEdge) continue
                     val px = bitmap.getPixel(x, y)
@@ -425,9 +440,9 @@ object RecentAppsRepository {
 
         if (!hasSample) {
             return CardPalette(
-                top = Color(0xFF28233B),
-                bottom = Color(0xFF141220),
-                badge = Color(0xFF342E4C),
+                top = Color(0xFF202028),
+                bottom = Color(0xFF14141A),
+                badge = Color(0xFF2C2C36),
                 isBright = false
             )
         }
@@ -436,28 +451,24 @@ object RecentAppsRepository {
         val isBright = luma > 185f
 
         if (isLandscapeBanner) {
+            // Exact uniform edge color so Fit letterboxing disappears completely
             val edgeColor = Color(r, g, b)
-            val botColor = Color(
-                (r * 0.86f).toInt().coerceIn(0, 255),
-                (g * 0.86f).toInt().coerceIn(0, 255),
-                (b * 0.86f).toInt().coerceIn(0, 255)
-            )
             return CardPalette(
                 top = edgeColor,
-                bottom = botColor,
+                bottom = edgeColor,
                 badge = edgeColor,
                 isBright = isBright
             )
         }
 
-        // Rich brand-tinted frosted glass gradient for centered icon cards
-        val topR = (r * 0.46f + 28f).toInt().coerceIn(18, 228)
-        val topG = (g * 0.46f + 24f).toInt().coerceIn(18, 228)
-        val topB = (b * 0.46f + 36f).toInt().coerceIn(22, 236)
+        // Clean dark frosted card tinted softly to the icon's dominant color
+        val topR = (r * 0.28f + 22f).toInt().coerceIn(18, 92)
+        val topG = (g * 0.28f + 22f).toInt().coerceIn(18, 92)
+        val topB = (b * 0.28f + 26f).toInt().coerceIn(22, 102)
 
-        val botR = (r * 0.24f + 12f).toInt().coerceIn(10, 195)
-        val botG = (g * 0.24f + 12f).toInt().coerceIn(10, 195)
-        val botB = (b * 0.24f + 18f).toInt().coerceIn(14, 205)
+        val botR = (r * 0.14f + 12f).toInt().coerceIn(12, 56)
+        val botG = (g * 0.14f + 12f).toInt().coerceIn(12, 56)
+        val botB = (b * 0.14f + 16f).toInt().coerceIn(16, 64)
 
         return CardPalette(
             top = Color(topR, topG, topB),
