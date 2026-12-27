@@ -2,7 +2,6 @@ package com.example.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.BitmapDrawable
@@ -50,7 +49,6 @@ class ForceStopAccessibilityService : AccessibilityService() {
     private var curtainOverlayView: FrameLayout? = null
     private var curtainPillView: LinearLayout? = null
     private var curtainLabelView: TextView? = null
-    private var curtainBitmap: Bitmap? = null
     private var isDissolvingCurtain: Boolean = false
 
     // Strict 800ms anti-hang safety timeout per step
@@ -254,7 +252,6 @@ class ForceStopAccessibilityService : AccessibilityService() {
             val opaqueBmp = runCatching {
                 FrostedSnapshotBackdrop.createStaticFrostedBitmap(fullyOpaque = true)
             }.getOrNull()
-            curtainBitmap = opaqueBmp
 
             val container = FrameLayout(this).apply {
                 if (opaqueBmp != null) {
@@ -356,27 +353,25 @@ class ForceStopAccessibilityService : AccessibilityService() {
     private fun removeCurtainImmediately() {
         isDissolvingCurtain = false
         val view = curtainOverlayView
-        val bmp = curtainBitmap
         curtainOverlayView = null
         curtainPillView = null
         curtainLabelView = null
-        curtainBitmap = null
 
-        try {
-            if (view != null) {
+        if (view != null) {
+            try {
                 view.animate().cancel()
+                view.visibility = View.GONE
+                view.background = null
                 view.setLayerType(View.LAYER_TYPE_NONE, null)
-                try {
-                    windowManager?.removeView(view)
-                } catch (_: Throwable) {
-                    runCatching { windowManager?.removeViewImmediate(view) }
+                if (view.isAttachedToWindow) {
+                    try {
+                        windowManager?.removeViewImmediate(view)
+                    } catch (_: Throwable) {
+                        runCatching { windowManager?.removeView(view) }
+                    }
                 }
-            }
-        } finally {
-            runCatching {
-                if (bmp != null && !bmp.isRecycled) {
-                    bmp.recycle()
-                }
+            } catch (_: Throwable) {
+                runCatching { windowManager?.removeView(view) }
             }
         }
     }
