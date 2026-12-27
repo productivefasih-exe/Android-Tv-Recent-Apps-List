@@ -1,0 +1,6 @@
+{
+  "name": "TV Switcher",
+  "description": "Apple tvOS-style frosted Recent Apps switcher and Force-Stop manager for Android TV and Google TV.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

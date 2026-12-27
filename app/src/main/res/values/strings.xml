@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">TV Switcher</string>
+    <string name="accessibility_service_label">TV Switcher Force-Stop Helper</string>
+    <string name="accessibility_service_description">Automates App Info → Force stop → OK → Back on Android TV for apps you close in TV Switcher. System UI, Launchers, Play Services, Cast, and Button Mappers are strictly whitelisted.</string>
+    <string name="title_recent_apps">Recent Apps</string>
+    <string name="footer_hint_close">Press ▲ on an app to close it</string>
+    <string name="ram_format">RAM %.2f GB used of %.2f GB</string>
+    <string name="clear_all_label">Clear All</string>
+    <string name="empty_title">No Recent Apps</string>
+    <string name="empty_freed_format">%.2f GB freed · System idle at %.2f GB</string>
+    <string name="empty_idle_format">System idle at %.2f GB</string>
+    <string name="action_close_switcher">Close</string>
+    <string name="action_enable_usage">Grant Usage Access</string>
+    <string name="action_enable_accessibility">Enable Force-Stop Service</string>
+    <string name="launching_format">Launching %s…</string>
+    <string name="force_stopping_format">Force stopping %s…</string>
+    <string name="protected_app_toast">%s is protected by Safety Whitelist</string>
+</resources>

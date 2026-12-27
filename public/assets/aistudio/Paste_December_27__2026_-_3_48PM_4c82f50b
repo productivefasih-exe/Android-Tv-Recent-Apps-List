@@ -1,0 +1,2119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TV Recent Apps Switcher</title>
+    <meta
+      name="description"
+      content="Apple tvOS-style Recent Apps switcher and Force-Stop prototype for Google TV."
+    />
+    <meta property="og:title" content="TV Recent Apps Switcher" />
+    <meta
+      property="og:description"
+      content="Apple tvOS-style Recent Apps switcher and Force-Stop prototype for Google TV."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <style>
+      :root {
+        --text-primary: #ffffff;
+        --text-secondary: rgba(255, 255, 255, 0.72);
+        --text-muted: rgba(255, 255, 255, 0.68);
+        --spring-curve: cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background-color: #0e0d15;
+        color: var(--text-primary);
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Plus Jakarta Sans',
+          'Segoe UI', sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        user-select: none;
+      }
+
+      button {
+        font-family: inherit;
+        color: inherit;
+        background: none;
+        border: none;
+        cursor: pointer;
+        outline: none;
+      }
+
+      /* Rich luminous ambient Google TV backdrop behind the frosted glass */
+      .tv-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 1;
+        background:
+          radial-gradient(ellipse 52% 58% at 56% 36%, rgba(232, 168, 206, 0.72) 0%, transparent 72%),
+          radial-gradient(ellipse 46% 52% at 48% 68%, rgba(238, 186, 178, 0.62) 0%, transparent 70%),
+          radial-gradient(ellipse 52% 58% at 24% 58%, rgba(124, 148, 236, 0.68) 0%, transparent 74%),
+          radial-gradient(ellipse 42% 48% at 84% 72%, rgba(168, 118, 224, 0.64) 0%, transparent 70%),
+          radial-gradient(ellipse 40% 46% at 18% 18%, rgba(86, 102, 168, 0.56) 0%, transparent 70%),
+          linear-gradient(145deg, #27223a 0%, #1d1b2c 52%, #2b213a 100%);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 46px 68px;
+      }
+
+      .tv-backdrop-nav {
+        display: flex;
+        align-items: center;
+        gap: 28px;
+        font-size: 16px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.5);
+      }
+
+      .tv-backdrop-nav span:first-child {
+        color: rgba(255, 255, 255, 0.9);
+      }
+
+      .tv-backdrop-hero {
+        max-width: 560px;
+        margin-top: 24px;
+      }
+
+      .tv-backdrop-hero-kicker {
+        font-size: 13px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: rgba(255, 255, 255, 0.48);
+        margin-bottom: 10px;
+      }
+
+      .tv-backdrop-hero-title {
+        font-size: 48px;
+        font-weight: 600;
+        letter-spacing: -0.025em;
+        color: rgba(255, 255, 255, 0.9);
+        margin-bottom: 12px;
+      }
+
+      .tv-backdrop-hero-desc {
+        font-size: 16px;
+        line-height: 1.5;
+        color: rgba(255, 255, 255, 0.56);
+      }
+
+      .tv-backdrop-rows {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+
+      .tv-backdrop-row-title {
+        font-size: 14px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.54);
+      }
+
+      .tv-backdrop-tiles {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 20px;
+      }
+
+      .tv-backdrop-tile {
+        height: 132px;
+        border-radius: 18px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+
+      .tv-backdrop-tile:nth-child(1) {
+        background: linear-gradient(135deg, rgba(224, 96, 108, 0.65), rgba(68, 56, 86, 0.72));
+      }
+      .tv-backdrop-tile:nth-child(2) {
+        background: linear-gradient(135deg, rgba(96, 158, 238, 0.62), rgba(46, 56, 84, 0.72));
+      }
+      .tv-backdrop-tile:nth-child(3) {
+        background: linear-gradient(135deg, rgba(78, 192, 152, 0.58), rgba(38, 58, 68, 0.72));
+      }
+      .tv-backdrop-tile:nth-child(4) {
+        background: linear-gradient(135deg, rgba(228, 174, 88, 0.58), rgba(56, 48, 66, 0.72));
+      }
+      .tv-backdrop-tile:nth-child(5) {
+        background: linear-gradient(135deg, rgba(164, 114, 224, 0.6), rgba(52, 42, 76, 0.72));
+      }
+
+      /* Reopen prompt visible only when switcher overlay is dismissed or cleared */
+      .reopen-banner {
+        position: fixed;
+        bottom: 12px;
+        left: 50%;
+        transform: translate3d(-50%, 10px, 0);
+        z-index: 5;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition:
+          opacity 280ms var(--spring-curve),
+          transform 280ms var(--spring-curve),
+          visibility 280ms;
+      }
+
+      .reopen-banner.visible {
+        opacity: 1;
+        visibility: visible;
+        transform: translate3d(-50%, 0, 0);
+        pointer-events: auto;
+      }
+
+      .reopen-btn {
+        padding: 9px 22px;
+        border-radius: 9999px;
+        background: rgba(16, 15, 24, 0.74);
+        border: 1px solid rgba(255, 255, 255, 0.26);
+        backdrop-filter: blur(22px);
+        -webkit-backdrop-filter: blur(22px);
+        font-size: 13.5px;
+        font-weight: 500;
+        color: #ffffff;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        transition:
+          background-color 180ms ease,
+          transform 180ms var(--spring-curve);
+      }
+
+      .reopen-btn:hover,
+      .reopen-btn:focus-visible {
+        background: rgba(255, 255, 255, 0.22);
+        transform: scale(1.03);
+      }
+
+      /* Full-screen Frosted Glass Overlay (blur & tint animated smoothly in JS) */
+      .switcher-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        --overlay-tint: 1;
+        background:
+          radial-gradient(
+            ellipse 68% 62% at 52% 46%,
+            rgba(74, 62, 96, 0.14) 0%,
+            rgba(18, 18, 26, 0.40) 100%
+          ),
+          rgba(16, 16, 24, 0.22);
+        backdrop-filter: blur(48px) saturate(165%) brightness(1.12);
+        -webkit-backdrop-filter: blur(48px) saturate(165%) brightness(1.12);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 44px 68px 36px;
+        opacity: 1;
+        transform: scale(1);
+        will-change: transform, opacity;
+        transition:
+          opacity 300ms var(--spring-curve),
+          transform 320ms var(--spring-curve),
+          visibility 300ms;
+      }
+
+      .switcher-overlay.dismissed {
+        opacity: 0;
+        visibility: hidden;
+        transform: scale(0.96);
+        pointer-events: none;
+      }
+
+      .switcher-overlay.dissolved {
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      /* Header (heading reveals per-letter, RAM pill fades smoothly) */
+      .switcher-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+        flex-shrink: 0;
+        z-index: 140;
+      }
+
+      .switcher-title {
+        font-size: 27px;
+        font-weight: 500;
+        letter-spacing: -0.02em;
+        line-height: 1.15;
+        color: rgba(255, 255, 255, 0.94);
+      }
+
+      /* Staggered baseline character reveal (lightweight GPU transform + opacity) */
+      .reveal-char {
+        display: inline-block;
+        opacity: 0;
+        transform: translate3d(0, 10px, 0);
+        will-change: transform, opacity;
+        transition:
+          opacity 220ms ease 0ms,
+          transform 240ms ease 0ms;
+      }
+
+      .switcher-overlay.chrome-visible .reveal-char {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+        transition:
+          opacity var(--char-dur, 400ms) var(--spring-curve) var(--char-delay, 0ms),
+          transform var(--char-dur, 400ms) var(--spring-curve) var(--char-delay, 0ms);
+      }
+
+      /* Top-Right Single-Row Glassy Capsule RAM Pill */
+      .ram-pill {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        height: 46px;
+        padding: 0 22px;
+        border-radius: 9999px;
+        background: linear-gradient(
+          135deg,
+          rgba(255, 255, 255, 0.22) 0%,
+          rgba(255, 255, 255, 0.10) 100%
+        );
+        border: 1px solid rgba(255, 255, 255, 0.42);
+        box-shadow:
+          0 8px 24px rgba(0, 0, 0, 0.18),
+          inset 0 1px 1px rgba(255, 255, 255, 0.36),
+          inset 0 -1px 1px rgba(255, 255, 255, 0.08);
+        backdrop-filter: blur(28px) saturate(165%);
+        -webkit-backdrop-filter: blur(28px) saturate(165%);
+        opacity: 0;
+        transform: translate3d(0, -8px, 0);
+        transition:
+          opacity 220ms ease 0ms,
+          transform 240ms ease 0ms;
+      }
+
+      .switcher-overlay.chrome-visible .ram-pill {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+        transition:
+          opacity 340ms var(--spring-curve) 110ms,
+          transform 380ms var(--spring-curve) 110ms;
+      }
+
+      .ram-pill-text {
+        font-size: 14px;
+        font-weight: 500;
+        letter-spacing: 0.005em;
+        color: rgba(255, 255, 255, 0.96);
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      .ram-pill-track {
+        width: 118px;
+        height: 6px;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.26);
+        overflow: hidden;
+        flex-shrink: 0;
+      }
+
+      .ram-pill-fill {
+        width: 100%;
+        height: 100%;
+        border-radius: 9999px;
+        transform-origin: left center;
+        transform: scaleX(0.7667);
+        background-color: #ffffff;
+        box-shadow: 0 0 8px rgba(255, 255, 255, 0.35);
+        will-change: transform;
+      }
+
+      /* Stacked Overlapping Card Deck Stage */
+      .deck-stage {
+        position: relative;
+        flex: 1;
+        width: calc(100% + 136px);
+        margin: 0 -68px;
+        overflow: visible;
+      }
+
+      .deck-nudge-layer {
+        position: absolute;
+        inset: 0;
+        will-change: transform;
+      }
+
+      /* Far-Left Circular Frosted Trash / Clear All Action Slot (JS-spring driven) */
+      .trash-slot {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 64px;
+        height: 64px;
+        margin-left: -32px;
+        margin-top: -32px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        z-index: 120;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+
+      .trash-btn {
+        width: 64px;
+        height: 64px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255, 255, 255, 0.12);
+        border: 1.5px solid rgba(255, 255, 255, 0.25);
+        backdrop-filter: blur(22px);
+        -webkit-backdrop-filter: blur(22px);
+        color: rgba(255, 255, 255, 0.88);
+        will-change: transform;
+        transition:
+          background-color 200ms ease,
+          border-color 200ms ease,
+          color 200ms ease,
+          box-shadow 220ms ease;
+      }
+
+      .trash-btn:hover {
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
+      }
+
+      .trash-slot.focused .trash-btn {
+        background: rgba(255, 255, 255, 0.24);
+        border-color: rgba(255, 255, 255, 0.86);
+        color: #ffffff;
+        box-shadow:
+          0 0 24px rgba(255, 255, 255, 0.22),
+          0 14px 32px rgba(0, 0, 0, 0.42);
+      }
+
+      .trash-label {
+        position: absolute;
+        top: calc(100% + 12px);
+        white-space: nowrap;
+        font-size: 14.5px;
+        font-weight: 500;
+        letter-spacing: 0.005em;
+        color: rgba(255, 255, 255, 0.96);
+        opacity: 0;
+        transform: translate3d(0, -8px, 0);
+        pointer-events: none;
+        transition:
+          opacity 220ms var(--spring-curve),
+          transform 260ms var(--spring-curve);
+      }
+
+      .trash-slot.focused .trash-label {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+      }
+
+      /* Stacked Cards Container */
+      .deck-cards {
+        position: absolute;
+        inset: 0;
+      }
+
+      /*
+        Strictly GPU-anchored centerline slot with NO CSS transitions on transform/opacity:
+        100% driven by the 60fps JS spring-physics loop.
+      */
+      .deck-card-slot {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+
+      /* Small Rounded Icon + Title Above Card */
+      .card-meta {
+        position: absolute;
+        bottom: calc(100% + 13px);
+        left: 4px;
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        pointer-events: none;
+        will-change: opacity;
+      }
+
+      .card-meta-icon {
+        width: 40px;
+        height: 24px;
+        border-radius: 7px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+      }
+
+      .card-meta-name {
+        font-size: 17px;
+        font-weight: 500;
+        letter-spacing: -0.01em;
+        color: #ffffff;
+        white-space: nowrap;
+        opacity: 0;
+        transform: translate3d(-6px, 0, 0);
+        transition:
+          opacity 220ms var(--spring-curve),
+          transform 240ms var(--spring-curve);
+      }
+
+      .deck-card-slot.focused .card-meta-name {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+      }
+
+      /* Inner interactive card layer with crisp multi-layered soft depth shadows */
+      .app-card {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        border-radius: 24px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        transform-origin: center center;
+        will-change: transform, opacity;
+        box-shadow:
+          0 12px 28px rgba(0, 0, 0, 0.34),
+          0 4px 12px rgba(0, 0, 0, 0.22),
+          inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        transition:
+          border-color 220ms ease,
+          box-shadow 260ms ease;
+      }
+
+      .deck-card-slot.depth-far .app-card {
+        box-shadow:
+          0 6px 16px rgba(0, 0, 0, 0.24),
+          inset 0 1px 0 rgba(255, 255, 255, 0.10);
+      }
+
+      .deck-card-slot.depth-mid .app-card {
+        box-shadow:
+          0 14px 32px rgba(0, 0, 0, 0.38),
+          0 4px 12px rgba(0, 0, 0, 0.24),
+          inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      }
+
+      .deck-card-slot.depth-right .app-card {
+        box-shadow:
+          0 18px 42px rgba(0, 0, 0, 0.44),
+          0 6px 16px rgba(0, 0, 0, 0.26),
+          inset 0 1px 0 rgba(255, 255, 255, 0.20);
+      }
+
+      .deck-card-slot.focused .app-card {
+        border-color: rgba(255, 255, 255, 0.44);
+        box-shadow:
+          0 24px 60px rgba(0, 0, 0, 0.55),
+          0 8px 20px rgba(0, 0, 0, 0.35),
+          inset 0 1px 0 rgba(255, 255, 255, 0.28);
+      }
+
+      .deck-card-slot.focused.pressing .app-card {
+        border-color: rgba(255, 255, 255, 0.20);
+        box-shadow:
+          0 12px 28px rgba(0, 0, 0, 0.42),
+          0 4px 12px rgba(0, 0, 0, 0.28),
+          inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      }
+
+      .app-card::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          165deg,
+          rgba(255, 255, 255, 0.12) 0%,
+          rgba(255, 255, 255, 0) 45%,
+          rgba(120, 110, 160, 0.12) 100%
+        );
+        pointer-events: none;
+      }
+
+      .app-logo-wrap {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        will-change: transform;
+      }
+
+      /* Empty / Completion State after Clear All */
+      .empty-state {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate3d(-50%, -44%, 0) scale(0.96);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 14px;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition:
+          opacity 340ms var(--spring-curve),
+          transform 380ms var(--spring-curve),
+          visibility 340ms;
+      }
+
+      .empty-state.visible {
+        opacity: 1;
+        visibility: visible;
+        transform: translate3d(-50%, -50%, 0) scale(1);
+        pointer-events: auto;
+      }
+
+      .empty-check {
+        width: 68px;
+        height: 68px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(52, 211, 153, 0.16);
+        border: 1.5px solid rgba(52, 211, 153, 0.56);
+        color: #6ee7b7;
+      }
+
+      .empty-title {
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        color: #ffffff;
+      }
+
+      .empty-subtitle {
+        font-size: 14.5px;
+        color: var(--text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .restore-btn {
+        margin-top: 6px;
+        padding: 10px 22px;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        font-size: 14px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.96);
+        transition:
+          background-color 180ms ease,
+          border-color 180ms ease,
+          transform 200ms var(--spring-curve);
+      }
+
+      .restore-btn:hover,
+      .restore-btn:focus-visible {
+        background: rgba(255, 255, 255, 0.22);
+        border-color: rgba(255, 255, 255, 0.6);
+        transform: scale(1.04);
+      }
+
+      /* Minimalist Centered Footer Hint + Discreet Replay Entry Trigger */
+      .switcher-footer {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        min-height: 24px;
+        z-index: 140;
+      }
+
+      .footer-hint {
+        display: inline-flex;
+        align-items: center;
+        font-size: 14px;
+        font-weight: 500;
+        letter-spacing: 0.01em;
+        color: var(--text-muted);
+      }
+
+      .replay-entry-btn {
+        position: absolute;
+        right: 0;
+        top: 50%;
+        transform: translate3d(0, calc(-50% + 6px), 0);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-radius: 9999px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.46);
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        opacity: 0;
+        transition:
+          opacity 220ms ease 0ms,
+          transform 240ms ease 0ms,
+          color 180ms ease,
+          background-color 180ms ease,
+          border-color 180ms ease;
+      }
+
+      .switcher-overlay.chrome-visible .replay-entry-btn {
+        opacity: 1;
+        transform: translate3d(0, -50%, 0);
+        transition:
+          opacity 340ms var(--spring-curve) 160ms,
+          transform 380ms var(--spring-curve) 160ms,
+          color 180ms ease,
+          background-color 180ms ease,
+          border-color 180ms ease;
+      }
+
+      .replay-entry-btn:hover,
+      .replay-entry-btn:focus-visible {
+        color: rgba(255, 255, 255, 0.94);
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.28);
+      }
+
+      /* Subtle transient toast when launching an app */
+      .launch-toast {
+        position: fixed;
+        bottom: 84px;
+        left: 50%;
+        transform: translate3d(-50%, 10px, 0);
+        z-index: 160;
+        padding: 9px 18px;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.16);
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        font-size: 13.5px;
+        font-weight: 500;
+        color: #ffffff;
+        opacity: 0;
+        pointer-events: none;
+        transition:
+          opacity 200ms ease,
+          transform 240ms var(--spring-curve);
+      }
+
+      .launch-toast.visible {
+        opacity: 1;
+        transform: translate3d(-50%, 0, 0);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Simulated Google TV Home Backdrop -->
+    <div class="tv-backdrop" aria-hidden="true">
+      <div>
+        <div class="tv-backdrop-nav">
+          <span>For you</span>
+          <span>Live</span>
+          <span>Apps</span>
+          <span>Library</span>
+        </div>
+        <div class="tv-backdrop-hero">
+          <div class="tv-backdrop-hero-kicker">Google TV Home</div>
+          <div class="tv-backdrop-hero-title">Continue Watching</div>
+          <div class="tv-backdrop-hero-desc">
+            Ambient living-room backdrop behind the frosted Recent Apps switcher overlay.
+          </div>
+        </div>
+      </div>
+
+      <div class="tv-backdrop-rows">
+        <div class="tv-backdrop-row-title">Your Apps</div>
+        <div class="tv-backdrop-tiles">
+          <div class="tv-backdrop-tile"></div>
+          <div class="tv-backdrop-tile"></div>
+          <div class="tv-backdrop-tile"></div>
+          <div class="tv-backdrop-tile"></div>
+          <div class="tv-backdrop-tile"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Reopen button shown when user dismisses overlay with Escape -->
+    <div id="reopen-banner" class="reopen-banner" aria-hidden="true">
+      <button
+        id="btn-reopen"
+        type="button"
+        class="reopen-btn"
+        aria-label="Open Recent Apps Switcher"
+      >
+        Press Space or Enter to open Recent Apps
+      </button>
+    </div>
+
+    <!-- Main Full-Screen Frosted Dark Glass Overlay -->
+    <main
+      id="switcher-overlay"
+      class="switcher-overlay"
+      role="dialog"
+      aria-label="Recent Apps Switcher"
+    >
+      <header class="switcher-header">
+        <h1 class="switcher-title">Recent Apps</h1>
+
+        <div class="ram-pill" aria-live="polite">
+          <div class="ram-pill-text">
+            RAM <span id="ram-used-value">1.15</span> GB used of 1.5 GB
+          </div>
+          <div class="ram-pill-track">
+            <div id="ram-pill-fill" class="ram-pill-fill"></div>
+          </div>
+        </div>
+      </header>
+
+      <section class="deck-stage" aria-label="Recent applications deck">
+        <div id="deck-nudge-layer" class="deck-nudge-layer">
+          <!-- Far-Left Circular Frosted Trash / Clear All Button -->
+          <div id="trash-slot" class="trash-slot">
+            <button
+              id="btn-clear-all"
+              type="button"
+              class="trash-btn"
+              aria-label="Clear All"
+            >
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 6h18" />
+                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                <line x1="10" y1="11" x2="10" y2="17" />
+                <line x1="14" y1="11" x2="14" y2="17" />
+              </svg>
+            </button>
+            <span class="trash-label" aria-hidden="true">Clear All</span>
+          </div>
+
+          <!-- Overlapping Stacked Card Deck -->
+          <div id="deck-cards" class="deck-cards"></div>
+        </div>
+
+        <!-- Completion State (shown after Clear All or closing last card) -->
+        <div id="empty-state" class="empty-state" aria-live="polite" aria-hidden="true">
+          <div class="empty-check" aria-hidden="true">
+            <svg
+              width="30"
+              height="30"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          </div>
+          <div class="empty-title">All background apps cleared</div>
+          <div id="empty-subtitle" class="empty-subtitle">
+            0.77 GB freed · System idle at 0.38 GB
+          </div>
+          <button
+            id="btn-restore"
+            type="button"
+            class="restore-btn"
+            aria-label="Restore Demo Apps"
+          >
+            Restore Demo Apps
+          </button>
+        </div>
+      </section>
+
+      <footer class="switcher-footer">
+        <p id="footer-hint" class="footer-hint">Press ▲ on an app to close it</p>
+        <button
+          id="btn-replay-entry"
+          type="button"
+          class="replay-entry-btn"
+          aria-label="Replay Entry Animation"
+          title="Replay Entry Animation (R)"
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+          <span>Replay Entry</span>
+        </button>
+      </footer>
+    </main>
+
+    <div id="launch-toast" class="launch-toast" role="status" aria-live="polite"></div>
+
+    <script>
+      (function () {
+        const TOTAL_RAM_GB = 1.5;
+        const SYSTEM_IDLE_RAM_GB = 0.38;
+        const LONG_PRESS_THRESHOLD_MS = 450;
+
+        // Critically-damped silky Apple tvOS glide for normal navigation (zero wobble/overshoot)
+        const NAV_STIFFNESS = 0.145;
+        const NAV_DAMPING = 0.44;
+
+        // Livelier elastic spring engaged STRICTLY on sudden mid-motion direction reversal
+        const REVERSAL_STIFFNESS = 0.16;
+        const REVERSAL_DAMPING = 0.68;
+
+        // Opening entry, Escape dismiss, & Clear All timing constants
+        const ENTRY_BLUR_DURATION_MS = 250;
+        const DISMISS_BLUR_DELAY_MS = 170;
+        const DISMISS_BLUR_DURATION_MS = 240;
+        const ENTRY_CARD_STAGGER_MS = 40;
+        const ENTRY_CHROME_DELAY_MS = 190;
+        const CLEAR_ALL_STAGGER_MS = 55;
+        const CLEAR_ALL_CARD_DURATION_MS = 380;
+        const CLEAR_ALL_MIDWAY_MS = 190;
+        const EXIT_BLUR_DURATION_MS = 260;
+        const DOUBLE_DOWN_WINDOW_MS = 450;
+
+        // Ordered so YouTube starts centered in front with stacked deck behind on left and ARY Plus peeking right
+        const INITIAL_APPS = [
+          {
+            id: 'netflix',
+            name: 'Netflix',
+            packageName: 'com.netflix.ninja',
+            ramGb: 0.24,
+            cardBg: 'linear-gradient(155deg, #21151B 0%, #100D14 100%)',
+            iconBg: '#1d1218',
+            svg: `<svg width="104" height="104" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <path d="M13 6H20L28.5 30.8V6H35V42H28L19.5 17.2V42H13V6Z" fill="#E50914"/>
+              <path d="M13 6H20L35 42H28L13 6Z" fill="#FF2430" fill-opacity="0.92"/>
+            </svg>`,
+            miniSvg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M6 3H9.8L14.6 16.2V3H18V21H14.2L9.4 7.8V21H6V3Z" fill="#E50914"/>
+            </svg>`,
+          },
+          {
+            id: 'spotify',
+            name: 'Spotify',
+            packageName: 'com.spotify.tv.android',
+            ramGb: 0.13,
+            cardBg: 'linear-gradient(155deg, #163324 0%, #0D1913 100%)',
+            iconBg: '#132a1e',
+            svg: `<svg width="108" height="108" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <circle cx="24" cy="24" r="20" fill="#1DB954"/>
+              <path d="M14 19C20.4 17.1 28.4 17.4 34.4 20.5" stroke="#08140D" stroke-width="3.2" stroke-linecap="round"/>
+              <path d="M15.8 25C21.1 23.5 27.4 23.8 32.2 26.4" stroke="#08140D" stroke-width="2.8" stroke-linecap="round"/>
+              <path d="M17.8 30.7C22 29.6 26.6 29.8 30.2 31.8" stroke="#08140D" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>`,
+            miniSvg: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" fill="#1DB954"/>
+              <path d="M7.5 9.8C10.8 8.8 14.5 9 17.2 10.5" stroke="#08140D" stroke-width="1.8" stroke-linecap="round"/>
+              <path d="M8.5 13C11.2 12.2 14.1 12.4 16.3 13.6" stroke="#08140D" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>`,
+          },
+          {
+            id: 'youtube',
+            name: 'YouTube',
+            packageName: 'com.google.android.youtube.tv',
+            ramGb: 0.22,
+            cardBg: 'linear-gradient(170deg, #FFFFFF 0%, #EEF1F8 72%, #E2E5F2 100%)',
+            iconBg: '#ffffff',
+            svg: `<svg width="128" height="92" viewBox="0 0 96 68" fill="none" aria-hidden="true">
+              <path d="M93.9 10.6C92.8 6.5 89.5 3.2 85.4 2.1C77.9 0 48 0 48 0C48 0 18.1 0 10.6 2.1C6.5 3.2 3.2 6.5 2.1 10.6C0 18.1 0 34 0 34C0 34 0 49.9 2.1 57.4C3.2 61.5 6.5 64.8 10.6 65.9C18.1 68 48 68 48 68C48 68 77.9 68 85.4 65.9C89.5 64.8 92.8 61.5 93.9 57.4C96 49.9 96 34 96 34C96 34 96 18.1 93.9 10.6Z" fill="#FF1E1E"/>
+              <path d="M38.4 48.5L63.5 34L38.4 19.5V48.5Z" fill="#FFFFFF"/>
+            </svg>`,
+            miniSvg: `<svg width="20" height="14" viewBox="0 0 24 17" fill="none" aria-hidden="true">
+              <rect width="24" height="17" rx="4.5" fill="#FF1E1E"/>
+              <path d="M9.6 4.8L16.2 8.5L9.6 12.2V4.8Z" fill="#FFFFFF"/>
+            </svg>`,
+          },
+          {
+            id: 'aryplus',
+            name: 'ARY Plus',
+            packageName: 'com.ary.plus.tv',
+            ramGb: 0.1,
+            cardBg: 'linear-gradient(155deg, #F52E3C 0%, #BD1926 100%)',
+            iconBg: '#dc2230',
+            svg: `<svg width="144" height="86" viewBox="0 0 120 68" fill="none" aria-hidden="true">
+              <text x="60" y="34" text-anchor="middle" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="800" font-size="30" letter-spacing="1.5">ARY</text>
+              <rect x="20" y="42" width="80" height="18" rx="3" fill="#FFFFFF"/>
+              <text x="60" y="55" text-anchor="middle" fill="#D91E2A" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="800" font-size="11.5" letter-spacing="2.2">PLUS</text>
+            </svg>`,
+            miniSvg: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 6V18M6 12H18" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>`,
+          },
+          {
+            id: 'netmirror',
+            name: 'NetMirror',
+            packageName: 'com.netmirror.tv',
+            ramGb: 0.08,
+            cardBg: 'linear-gradient(155deg, #181D31 0%, #0E111D 100%)',
+            iconBg: '#171c2f',
+            svg: `<svg width="108" height="108" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="nmPrism" x1="10" y1="8" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#22D3EE"/>
+                  <stop offset="0.55" stop-color="#6366F1"/>
+                  <stop offset="1" stop-color="#C084FC"/>
+                </linearGradient>
+              </defs>
+              <path d="M16 11C16 8.8 18.4 7.5 20.3 8.6L44.8 23.1C46.7 24.2 46.7 27 44.8 28.1L20.3 42.6C18.4 43.7 16 42.4 16 40.2V11Z" fill="url(#nmPrism)" fill-opacity="0.32"/>
+              <path d="M19 14.5C19 12.6 21.1 11.4 22.8 12.4L42.8 24.1C44.5 25.1 44.5 27.5 42.8 28.5L22.8 40.2C21.1 41.2 19 40 19 38.1V14.5Z" fill="url(#nmPrism)"/>
+              <path d="M27.5 22.5L34.5 26.3L27.5 30.1V22.5Z" fill="#FFFFFF"/>
+            </svg>`,
+            miniSvg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M7 5.5L18.5 12L7 18.5V5.5Z" fill="#38BDF8"/>
+            </svg>`,
+          },
+        ];
+
+        let apps = INITIAL_APPS.map((app) => ({ ...app }));
+        let activeIndex = 2; // Start on YouTube front-and-center
+        let isOverlayOpen = true;
+        let isAnimatingBatch = false;
+        let isLaunching = false;
+        let toastTimer = null;
+        let chromeTimer = null;
+        let clearAllTimers = [];
+
+        // Direction & motion tracking so water-balloon bounce fires ONLY on sudden mid-flow reversal
+        let lastMoveDirection = 0; // -1 | 0 | 1
+        let lastMoveTime = 0;
+        let lastArrowDownTime = 0;
+        let reversalModeActive = false;
+
+        // Per-slot physics records + closing cards list
+        const cardSlots = [];
+        const closingSlots = [];
+
+        // Global spring & backdrop blur animation channels
+        const trashShiftSpring = { val: 0, v: 0, target: 0 };
+        const trashXSpring = { val: -400, v: 0, target: -400 };
+        const trashScaleSpring = { val: 1, v: 0, target: 1 };
+        const trashEntrySpring = { y: 0, vy: 0, opacity: 1, vOp: 0, targetY: 0, targetOpacity: 1 };
+        const trashExitAnim = { active: false, startTime: 0, durationMs: 260, startX: 0 };
+        const nudgeSpring = { x: 0, vx: 0 };
+        const ramSpring = { val: 1.15, v: 0, targetVal: 1.15 };
+        const reversalWobbleSpring = { val: 0, v: 0, target: 0 };
+
+        const backdropAnim = {
+          progress: 0,
+          from: 0,
+          to: 1,
+          startTime: 0,
+          durationMs: ENTRY_BLUR_DURATION_MS,
+          active: false,
+        };
+
+        let stageTransitionStartTime = 0;
+
+        // Long-press anticipation tracking
+        let pressState = {
+          active: false,
+          index: -1,
+          startTime: 0,
+          source: null,
+          slotObj: null,
+        };
+
+        let rafId = null;
+        let lastFrameTime = 0;
+
+        const overlayEl = document.getElementById('switcher-overlay');
+        const switcherTitleEl = document.querySelector('.switcher-title');
+        const reopenBannerEl = document.getElementById('reopen-banner');
+        const btnReopenEl = document.getElementById('btn-reopen');
+        const deckNudgeLayerEl = document.getElementById('deck-nudge-layer');
+        const trashSlotEl = document.getElementById('trash-slot');
+        const trashBtnEl = document.getElementById('btn-clear-all');
+        const deckCardsEl = document.getElementById('deck-cards');
+        const ramUsedEl = document.getElementById('ram-used-value');
+        const ramFillEl = document.getElementById('ram-pill-fill');
+        const emptyStateEl = document.getElementById('empty-state');
+        const emptySubtitleEl = document.getElementById('empty-subtitle');
+        const btnRestoreEl = document.getElementById('btn-restore');
+        const btnReplayEntryEl = document.getElementById('btn-replay-entry');
+        const footerHintEl = document.getElementById('footer-hint');
+        const launchToastEl = document.getElementById('launch-toast');
+
+        const HEADING_TEXT = 'Recent Apps';
+        const TAGLINE_TEXT = 'Press ▲ on an app to close it';
+
+        function populateStaggeredText(el, text, maxSpanMs, charDurMs) {
+          el.setAttribute('aria-label', text);
+          el.innerHTML = '';
+          const chars = Array.from(text);
+          const count = Math.max(1, chars.length - 1);
+          const availableSpan = Math.max(0, maxSpanMs - charDurMs);
+          const stepMs = chars.length > 1 ? Math.min(46, Math.floor(availableSpan / count)) : 0;
+
+          chars.forEach((ch, i) => {
+            const span = document.createElement('span');
+            span.className = 'reveal-char';
+            span.setAttribute('aria-hidden', 'true');
+            span.textContent = ch === ' ' ? '\u00A0' : ch;
+            span.style.setProperty('--char-delay', `${i * stepMs}ms`);
+            span.style.setProperty('--char-dur', `${charDurMs}ms`);
+            el.appendChild(span);
+          });
+        }
+
+        function clearScheduledTimers() {
+          if (chromeTimer) {
+            clearTimeout(chromeTimer);
+            chromeTimer = null;
+          }
+          clearAllTimers.forEach((id) => clearTimeout(id));
+          clearAllTimers = [];
+        }
+
+        function getActiveMotionVelocityAbs() {
+          let maxVel = 0;
+          for (let i = 0; i < cardSlots.length; i++) {
+            const absV = Math.abs(cardSlots[i].offsetSpring.v);
+            if (absV > maxVel) maxVel = absV;
+          }
+          return maxVel;
+        }
+
+        function isDeckActivelyMoving(now) {
+          const velAbs = getActiveMotionVelocityAbs();
+          return (
+            velAbs > 0.08 ||
+            (lastMoveDirection !== 0 && now - lastMoveTime < 350 && velAbs > 0.008)
+          );
+        }
+
+        function applyBackdropProgress(p) {
+          const clamped = Math.max(0, Math.min(1, p));
+          const blurPx = (48 * clamped).toFixed(2);
+          const satPct = (100 + 65 * clamped).toFixed(1);
+          const bright = (1 + 0.14 * clamped).toFixed(3);
+          const a1 = (0.14 * clamped).toFixed(3);
+          const a2 = (0.38 * clamped).toFixed(3);
+          const a3 = (0.20 * clamped).toFixed(3);
+
+          overlayEl.style.backdropFilter = `blur(${blurPx}px) saturate(${satPct}%) brightness(${bright})`;
+          overlayEl.style.webkitBackdropFilter = `blur(${blurPx}px) saturate(${satPct}%) brightness(${bright})`;
+          overlayEl.style.background = `radial-gradient(ellipse 68% 62% at 52% 46%, rgba(74, 62, 96, ${a1}) 0%, rgba(18, 18, 26, ${a2}) 100%), rgba(16, 16, 24, ${a3})`;
+        }
+
+        function animateBackdropTo(toVal, durationMs) {
+          backdropAnim.from = backdropAnim.progress;
+          backdropAnim.to = toVal;
+          backdropAnim.startTime = performance.now();
+          backdropAnim.durationMs = Math.max(16, durationMs);
+          backdropAnim.active = true;
+          ensurePhysicsLoop();
+        }
+
+        function getUsedRamGb() {
+          const appsSum = apps.reduce((sum, app) => sum + app.ramGb, 0);
+          return Math.min(TOTAL_RAM_GB, Math.round((SYSTEM_IDLE_RAM_GB + appsSum) * 100) / 100);
+        }
+
+        function renderRamImmediate(val) {
+          const clamped = Math.max(0, Math.min(TOTAL_RAM_GB, val));
+          const ratio = Math.max(0, Math.min(1, clamped / TOTAL_RAM_GB));
+          ramUsedEl.textContent = clamped.toFixed(2);
+          ramFillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
+        }
+
+        function getCardMetrics() {
+          const vw = window.innerWidth;
+          const cardW = Math.round(Math.min(520, Math.max(320, vw * 0.36)));
+          const cardH = Math.round(cardW * 0.61);
+          return { vw, cardW, cardH };
+        }
+
+        /**
+         * Symmetrical continuous pose from offset = cardIndex - visualIndex.
+         * Smoothly C0-continuous at offset = 0 so direction reversals never pop or snap.
+         */
+        function computeSymmetricalPose(offset, trashShiftX, cardW) {
+          if (offset < 0) {
+            const leftStep = Math.round(cardW * 0.21);
+            const scale = Math.max(0.80, 1 + offset * 0.06);
+            const opacity = Math.max(0.25, 1 + offset * 0.22);
+            const brightness = Math.max(0.55, 1 + offset * 0.20);
+            const zIndex = Math.round(100 - Math.abs(offset) * 2);
+
+            return {
+              x: offset * leftStep + trashShiftX,
+              scale,
+              opacity,
+              brightness,
+              zIndex,
+            };
+          }
+
+          // offset >= 0: smooth linear ramp from 0 to +1, then regular card spacing for +2, +3...
+          const gap = Math.round(Math.max(26, cardW * 0.056));
+          const firstRightX = Math.round(cardW * 0.98 + gap);
+          const rightStep = Math.round(cardW * 0.96 + gap);
+          const x =
+            (offset <= 1
+              ? offset * firstRightX
+              : firstRightX + (offset - 1) * rightStep) + trashShiftX;
+
+          const t = Math.min(1, offset);
+          const scale = 1 - t * 0.04;
+          const opacity = 1 - t * 0.08;
+          const brightness = 1 - t * 0.05;
+          const zIndex = Math.round(100 - Math.abs(offset) * 2);
+
+          return { x, scale, opacity, brightness, zIndex };
+        }
+
+        function stepSpring(state, dtScale, stiffness, damping) {
+          const force = (state.target - state.val) * stiffness;
+          state.v = (state.v + force * dtScale) * Math.pow(damping, dtScale);
+          state.val += state.v * dtScale;
+          if (Math.abs(state.target - state.val) < 0.0008 && Math.abs(state.v) < 0.0012) {
+            state.val = state.target;
+            state.v = 0;
+            return false;
+          }
+          return true;
+        }
+
+        function updateDepthClass(slotEl, offset) {
+          slotEl.classList.remove('depth-far', 'depth-mid', 'depth-right');
+          if (offset <= -1.5) {
+            slotEl.classList.add('depth-far');
+          } else if (offset < -0.35) {
+            slotEl.classList.add('depth-mid');
+          } else if (offset > 0.35) {
+            slotEl.classList.add('depth-right');
+          }
+        }
+
+        function renderPhysicsFrame(now) {
+          if (!lastFrameTime) lastFrameTime = now;
+          const rawDt = Math.min(0.036, Math.max(0.004, (now - lastFrameTime) / 1000));
+          lastFrameTime = now;
+          const dtScale = rawDt * 60;
+
+          let anyActive = false;
+          const { vw, cardW, cardH } = getCardMetrics();
+
+          // 0. Smooth backdrop blur & tint progression (0 <-> 48px)
+          if (backdropAnim.active) {
+            const t = Math.min(1, (now - backdropAnim.startTime) / backdropAnim.durationMs);
+            // Smooth ease-out-cubic progression
+            const eased = 1 - Math.pow(1 - t, 3);
+            backdropAnim.progress =
+              backdropAnim.from + (backdropAnim.to - backdropAnim.from) * eased;
+            applyBackdropProgress(backdropAnim.progress);
+            if (t >= 1) {
+              backdropAnim.progress = backdropAnim.to;
+              backdropAnim.active = false;
+            } else {
+              anyActive = true;
+            }
+          }
+
+          // 1. Trash shift & focus scale springs (when Trash is focused, center Trash at x=0 and keep first card right next to it)
+          if (activeIndex === -1 && apps.length > 0) {
+            const gap = Math.round(Math.max(26, cardW * 0.056));
+            const firstRightX = Math.round(cardW * 0.98 + gap);
+            const desiredNextX = 32 + 36 + (cardW * 0.96) / 2;
+            trashShiftSpring.target = Math.round(desiredNextX - firstRightX);
+          } else {
+            trashShiftSpring.target = 0;
+          }
+          if (stepSpring(trashShiftSpring, dtScale, NAV_STIFFNESS, NAV_DAMPING)) {
+            anyActive = true;
+          }
+          trashScaleSpring.target = activeIndex === -1 ? 1.10 : 1.0;
+          if (stepSpring(trashScaleSpring, dtScale, 0.18, 0.48)) {
+            anyActive = true;
+          }
+
+          // Trash entry/dismiss vertical spring
+          if (
+            Math.abs(trashEntrySpring.targetY - trashEntrySpring.y) > 0.25 ||
+            Math.abs(trashEntrySpring.vy) > 0.25
+          ) {
+            const fY = (trashEntrySpring.targetY - trashEntrySpring.y) * 0.145;
+            trashEntrySpring.vy = (trashEntrySpring.vy + fY * dtScale) * Math.pow(0.48, dtScale);
+            trashEntrySpring.y += trashEntrySpring.vy * dtScale;
+            anyActive = true;
+          } else {
+            trashEntrySpring.y = trashEntrySpring.targetY;
+            trashEntrySpring.vy = 0;
+          }
+
+          if (
+            Math.abs(trashEntrySpring.targetOpacity - trashEntrySpring.opacity) > 0.004 ||
+            Math.abs(trashEntrySpring.vOp) > 0.004
+          ) {
+            const fOp = (trashEntrySpring.targetOpacity - trashEntrySpring.opacity) * 0.24;
+            trashEntrySpring.vOp = (trashEntrySpring.vOp + fOp * dtScale) * Math.pow(0.46, dtScale);
+            trashEntrySpring.opacity += trashEntrySpring.vOp * dtScale;
+            anyActive = true;
+          } else {
+            trashEntrySpring.opacity = trashEntrySpring.targetOpacity;
+            trashEntrySpring.vOp = 0;
+          }
+
+          // 2. Clean horizontal edge bound nudge (zero squash/stretch)
+          const nudgeForce = (0 - nudgeSpring.x) * 0.18;
+          nudgeSpring.vx = (nudgeSpring.vx + nudgeForce * dtScale) * Math.pow(0.54, dtScale);
+          nudgeSpring.x += nudgeSpring.vx * dtScale;
+          if (Math.abs(nudgeSpring.x) > 0.15 || Math.abs(nudgeSpring.vx) > 0.3) {
+            anyActive = true;
+          } else {
+            nudgeSpring.x = 0;
+            nudgeSpring.vx = 0;
+          }
+          deckNudgeLayerEl.style.transform = `translate3d(${nudgeSpring.x.toFixed(2)}px, 0, 0)`;
+
+          // 3. Reversal-only water-balloon wobble spring (strictly 0 on rest & same-direction moves)
+          if (stepSpring(reversalWobbleSpring, dtScale, 0.18, 0.72)) {
+            anyActive = true;
+          }
+
+          // 4. RAM pill spring
+          const ramForce = (ramSpring.targetVal - ramSpring.val) * 0.12;
+          ramSpring.v = (ramSpring.v + ramForce * dtScale) * Math.pow(0.76, dtScale);
+          ramSpring.val += ramSpring.v * dtScale;
+          if (Math.abs(ramSpring.targetVal - ramSpring.val) > 0.001 || Math.abs(ramSpring.v) > 0.002) {
+            anyActive = true;
+          } else {
+            ramSpring.val = ramSpring.targetVal;
+            ramSpring.v = 0;
+          }
+          renderRamImmediate(ramSpring.val);
+
+          // 5. Per-card stack springs + staggered entry/dismiss springs + reversal-only water-balloon deformation
+          let leftmostEdgeX = -cardW / 2;
+          let anyCardOffsetMoving = false;
+          const navStiff = reversalModeActive ? REVERSAL_STIFFNESS : NAV_STIFFNESS;
+          const navDamp = reversalModeActive ? REVERSAL_DAMPING : NAV_DAMPING;
+
+          // Compute reversal-only elastic deformation (strictly identity on normal moves)
+          const wobbleMag = reversalModeActive ? Math.abs(reversalWobbleSpring.val) : 0;
+          const stretchX = 1 + Math.min(0.055, wobbleMag * 0.055);
+          const squashY = 1 / Math.sqrt(stretchX);
+          const tiltDeg = reversalModeActive
+            ? Math.max(-1.2, Math.min(1.2, reversalWobbleSpring.val * 1.2))
+            : 0;
+
+          cardSlots.forEach((slotObj, idx) => {
+            slotObj.offsetSpring.target = idx - activeIndex;
+            if (stepSpring(slotObj.offsetSpring, dtScale, navStiff, navDamp)) {
+              anyActive = true;
+              anyCardOffsetMoving = true;
+            }
+            if (stepSpring(slotObj.pressSpring, dtScale, 0.22, 0.48)) {
+              anyActive = true;
+            }
+            if (stepSpring(slotObj.iconSpring, dtScale, 0.24, 0.62)) {
+              anyActive = true;
+            }
+
+            // Staggered opening entry / Escape dismiss progress (y: 120px <-> 0, scale: 0.92 <-> 1, opacity: 0 <-> 1)
+            const stageElapsed = now - stageTransitionStartTime - slotObj.stageDelayMs;
+            if (stageElapsed < 0) {
+              anyActive = true;
+            } else {
+              if (stepSpring(slotObj.entryYSpring, dtScale, 0.145, 0.48)) {
+                anyActive = true;
+              }
+              if (stepSpring(slotObj.entryScaleSpring, dtScale, 0.145, 0.48)) {
+                anyActive = true;
+              }
+              const opStiff = slotObj.stagePhase === 'dismiss' ? 0.18 : 0.34;
+              const opDamp = slotObj.stagePhase === 'dismiss' ? 0.48 : 0.42;
+              if (stepSpring(slotObj.entryOpacitySpring, dtScale, opStiff, opDamp)) {
+                anyActive = true;
+              }
+            }
+
+            const offset = slotObj.offsetSpring.val;
+            const pose = computeSymmetricalPose(offset, trashShiftSpring.val, cardW);
+            if (idx === 0) {
+              leftmostEdgeX = pose.x - (cardW * pose.scale) / 2;
+            }
+
+            const el = slotObj.el;
+            el.style.width = `${cardW}px`;
+            el.style.height = `${cardH}px`;
+            el.style.marginLeft = `${-cardW / 2}px`;
+            el.style.marginTop = `${-cardH / 2}px`;
+            // Monotonic deck order (100 + idx): card to the right peels cleanly off top when navigating Left (zero mid-glide z-index pop)
+            el.style.zIndex = String(100 + idx);
+
+            const finalOpacity = pose.opacity * Math.max(0, Math.min(1, slotObj.entryOpacitySpring.val));
+            el.style.opacity = finalOpacity.toFixed(3);
+            el.style.filter =
+              pose.brightness < 0.995
+                ? `brightness(${pose.brightness.toFixed(3)})`
+                : 'brightness(1)';
+
+            const sx = pose.scale * slotObj.entryScaleSpring.val * stretchX;
+            const sy = pose.scale * slotObj.entryScaleSpring.val * squashY;
+            const yOffset = slotObj.entryYSpring.val;
+            el.style.transform = `translate3d(${pose.x.toFixed(2)}px, ${yOffset.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${tiltDeg.toFixed(3)}deg)`;
+
+            slotObj.cardEl.style.transform = `scale(${slotObj.pressSpring.val.toFixed(4)})`;
+            slotObj.logoEl.style.transform = `scale(${slotObj.iconSpring.val.toFixed(4)})`;
+
+            updateDepthClass(el, offset);
+          });
+
+          if (!anyCardOffsetMoving) {
+            lastMoveDirection = 0;
+            reversalModeActive = false;
+            reversalWobbleSpring.val = 0;
+            reversalWobbleSpring.v = 0;
+          }
+
+          // 6. Closing cards upward wave glide & fade
+          for (let i = closingSlots.length - 1; i >= 0; i--) {
+            const c = closingSlots[i];
+            const elapsed = now - c.startTime - c.delayMs;
+            if (elapsed < 0) {
+              anyActive = true;
+              continue;
+            }
+
+            anyActive = true;
+            const t = Math.min(1, elapsed / c.durationMs);
+            const liftEase = t * t * (0.45 + 0.55 * t);
+            const yPx = -window.innerHeight * 1.1 * liftEase;
+            const sc = c.startScale * (1 - 0.08 * t);
+            const fadeT = Math.max(0, (t - 0.14) / 0.86);
+            const op = Math.max(0, c.startOpacity * (1 - fadeT));
+
+            c.el.style.transform = `translate3d(${c.startX.toFixed(2)}px, ${yPx.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
+            c.el.style.opacity = op.toFixed(3);
+
+            if (t >= 1) {
+              if (c.el.parentNode === deckCardsEl) {
+                deckCardsEl.removeChild(c.el);
+              }
+              closingSlots.splice(i, 1);
+            }
+          }
+
+          // 7. Far-left circular Trash / Clear All button glides smoothly via trashXSpring (never snaps when closing first card)
+          if (trashExitAnim.active) {
+            const t = Math.min(1, (now - trashExitAnim.startTime) / trashExitAnim.durationMs);
+            const easeOut = 1 - Math.pow(1 - t, 3);
+            const op = Math.max(0, 1 - t * 1.35);
+            trashSlotEl.style.opacity = op.toFixed(3);
+            trashSlotEl.style.pointerEvents = 'none';
+            trashSlotEl.style.transform = `translate3d(${trashExitAnim.startX}px, ${(-36 * easeOut).toFixed(2)}px, 0)`;
+            if (t >= 1) {
+              trashExitAnim.active = false;
+            } else {
+              anyActive = true;
+            }
+          } else if (apps.length === 0) {
+            trashSlotEl.style.opacity = '0';
+            trashSlotEl.style.pointerEvents = 'none';
+          } else {
+            trashXSpring.target = Math.max(-vw / 2 + 56, Math.round(leftmostEdgeX - 32 - 36));
+            if (stepSpring(trashXSpring, dtScale, 0.16, 0.48)) {
+              anyActive = true;
+            }
+            const maxAllowedTrashX = leftmostEdgeX - 32 - 36;
+            if (activeIndex !== -1 && trashXSpring.val > maxAllowedTrashX) {
+              trashXSpring.val = maxAllowedTrashX;
+              if (trashXSpring.v > 0) trashXSpring.v = 0;
+            }
+            trashSlotEl.style.opacity = Math.max(0, Math.min(1, trashEntrySpring.opacity)).toFixed(3);
+            trashSlotEl.style.pointerEvents = 'auto';
+            trashSlotEl.style.transform = `translate3d(${trashXSpring.val.toFixed(2)}px, ${trashEntrySpring.y.toFixed(2)}px, 0)`;
+            trashBtnEl.style.transform = `scale(${trashScaleSpring.val.toFixed(4)})`;
+          }
+
+          if (anyActive) {
+            rafId = requestAnimationFrame(renderPhysicsFrame);
+          } else {
+            rafId = null;
+            lastFrameTime = 0;
+          }
+        }
+
+        function ensurePhysicsLoop() {
+          if (!rafId) {
+            lastFrameTime = 0;
+            rafId = requestAnimationFrame(renderPhysicsFrame);
+          }
+        }
+
+        function syncFocusClasses() {
+          if (apps.length === 0 && !isAnimatingBatch) {
+            trashSlotEl.classList.remove('focused');
+            trashSlotEl.setAttribute('aria-hidden', 'true');
+            emptyStateEl.classList.add('visible');
+            emptyStateEl.setAttribute('aria-hidden', 'false');
+          } else {
+            trashSlotEl.setAttribute('aria-hidden', apps.length === 0 ? 'true' : 'false');
+            emptyStateEl.classList.remove('visible');
+            emptyStateEl.setAttribute('aria-hidden', 'true');
+            if (activeIndex === -1 && apps.length > 0) {
+              trashSlotEl.classList.add('focused');
+            } else {
+              trashSlotEl.classList.remove('focused');
+            }
+          }
+
+          cardSlots.forEach((slotObj, idx) => {
+            if (idx === activeIndex) {
+              slotObj.el.classList.add('focused');
+            } else {
+              slotObj.el.classList.remove('focused');
+            }
+          });
+
+          ensurePhysicsLoop();
+        }
+
+        function triggerEdgeBounce(direction) {
+          nudgeSpring.vx += direction * 24;
+          ensurePhysicsLoop();
+        }
+
+        function showToast(message) {
+          if (toastTimer) clearTimeout(toastTimer);
+          launchToastEl.textContent = message;
+          launchToastEl.classList.add('visible');
+          toastTimer = setTimeout(() => {
+            launchToastEl.classList.remove('visible');
+          }, 1450);
+        }
+
+        function cancelPressAnticipation() {
+          if (!pressState.active) return;
+          if (pressState.slotObj) {
+            pressState.slotObj.el.classList.remove('pressing');
+            pressState.slotObj.pressSpring.target = 1.0;
+            ensurePhysicsLoop();
+          }
+          pressState.active = false;
+          pressState.source = null;
+          pressState.slotObj = null;
+        }
+
+        function startPressAnticipation(idx, source) {
+          if (idx < 0 || idx >= cardSlots.length || isAnimatingBatch || isLaunching) return;
+          const slotObj = cardSlots[idx];
+          if (!slotObj) return;
+
+          cancelPressAnticipation();
+          pressState = {
+            active: true,
+            index: idx,
+            startTime: performance.now(),
+            source,
+            slotObj,
+          };
+          slotObj.el.classList.add('pressing');
+          slotObj.pressSpring.target = 0.90;
+          ensurePhysicsLoop();
+        }
+
+        function releasePressAnticipation(source) {
+          if (!pressState.active || pressState.source !== source) return;
+          const elapsed = performance.now() - pressState.startTime;
+          const slotObj = pressState.slotObj;
+          const idx = pressState.index;
+
+          cancelPressAnticipation();
+
+          if (elapsed >= LONG_PRESS_THRESHOLD_MS) {
+            return;
+          }
+
+          if (idx >= 0 && idx < apps.length && slotObj) {
+            triggerQuickLaunch(slotObj, apps[idx]);
+          }
+        }
+
+        function triggerQuickLaunch(slotObj, app) {
+          if (isLaunching || isAnimatingBatch) return;
+          isLaunching = true;
+
+          slotObj.pressSpring.val = 0.91;
+          slotObj.pressSpring.v = 0.085;
+          slotObj.pressSpring.target = 1.06;
+
+          slotObj.iconSpring.val = 0.86;
+          slotObj.iconSpring.v = 0.14;
+          slotObj.iconSpring.target = 1.0;
+
+          ensurePhysicsLoop();
+          showToast(`Launching ${app.name}...`);
+
+          setTimeout(() => {
+            overlayEl.style.opacity = '0';
+            overlayEl.style.transform = 'scale(1.03)';
+          }, 180);
+
+          setTimeout(() => {
+            slotObj.pressSpring.target = 1.0;
+            overlayEl.style.opacity = '';
+            overlayEl.style.transform = '';
+            isLaunching = false;
+            ensurePhysicsLoop();
+          }, 820);
+        }
+
+        function createSlotObject(app, idx, animateEntry) {
+          const slot = document.createElement('div');
+          slot.className = 'deck-card-slot';
+          slot.dataset.appId = app.id;
+
+          const meta = document.createElement('div');
+          meta.className = 'card-meta';
+          meta.innerHTML = `
+            <span class="card-meta-icon" style="background:${app.iconBg}">${app.miniSvg}</span>
+            <span class="card-meta-name">${app.name}</span>
+          `;
+
+          const cardBtn = document.createElement('button');
+          cardBtn.type = 'button';
+          cardBtn.className = 'app-card';
+          cardBtn.style.background = app.cardBg;
+          cardBtn.setAttribute('aria-label', `${app.name} — Press Up to close`);
+
+          const logoWrap = document.createElement('div');
+          logoWrap.className = 'app-logo-wrap';
+          logoWrap.innerHTML = app.svg;
+          cardBtn.appendChild(logoWrap);
+
+          slot.appendChild(meta);
+          slot.appendChild(cardBtn);
+
+          const initialOffset = idx - activeIndex;
+          const slotObj = {
+            app,
+            el: slot,
+            cardEl: cardBtn,
+            logoEl: logoWrap,
+            offsetSpring: { val: initialOffset, v: 0, target: initialOffset },
+            pressSpring: { val: 1, v: 0, target: 1 },
+            iconSpring: { val: 1, v: 0, target: 1 },
+            stagePhase: 'enter',
+            stageDelayMs: animateEntry ? idx * ENTRY_CARD_STAGGER_MS : 0,
+            entryYSpring: {
+              val: animateEntry ? 120 : 0,
+              v: 0,
+              target: 0,
+            },
+            entryScaleSpring: {
+              val: animateEntry ? 0.92 : 1,
+              v: 0,
+              target: 1,
+            },
+            entryOpacitySpring: {
+              val: animateEntry ? 0 : 1,
+              v: 0,
+              target: 1,
+            },
+          };
+
+          cardBtn.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 || isAnimatingBatch || isLaunching) return;
+            const currentIdx = cardSlots.indexOf(slotObj);
+            if (currentIdx === -1) return;
+            if (activeIndex === currentIdx) {
+              startPressAnticipation(currentIdx, 'pointer');
+            }
+          });
+
+          cardBtn.addEventListener('pointerup', () => {
+            if (pressState.active && pressState.source === 'pointer') {
+              releasePressAnticipation('pointer');
+              return;
+            }
+            if (isAnimatingBatch || isLaunching) return;
+            const currentIdx = cardSlots.indexOf(slotObj);
+            if (currentIdx !== -1 && activeIndex !== currentIdx) {
+              const stepDir = currentIdx > activeIndex ? 1 : -1;
+              handleDirectionalMove(stepDir, currentIdx);
+            }
+          });
+
+          cardBtn.addEventListener('pointerleave', () => {
+            if (pressState.active && pressState.source === 'pointer') {
+              cancelPressAnticipation();
+            }
+          });
+
+          cardBtn.addEventListener('pointercancel', () => {
+            if (pressState.active && pressState.source === 'pointer') {
+              cancelPressAnticipation();
+            }
+          });
+
+          return slotObj;
+        }
+
+        function handleDirectionalMove(newDirection, explicitTargetIdx) {
+          const now = performance.now();
+          const velAbs = getActiveMotionVelocityAbs();
+          const activelyMoving = isDeckActivelyMoving(now);
+          const isReversal =
+            lastMoveDirection !== 0 &&
+            newDirection !== lastMoveDirection &&
+            activelyMoving;
+
+          if (isReversal) {
+            reversalModeActive = true;
+            reversalWobbleSpring.v += newDirection * Math.min(1.05, Math.max(0.58, velAbs * 5.6));
+          } else {
+            // Strictly crisp critically-damped glide on same-direction or from-rest navigation
+            reversalModeActive = false;
+            reversalWobbleSpring.val = 0;
+            reversalWobbleSpring.v = 0;
+          }
+
+          lastMoveDirection = newDirection;
+          lastMoveTime = now;
+          activeIndex = explicitTargetIdx;
+          syncFocusClasses();
+        }
+
+        function playOpeningEntry({ resetApps = false } = {}) {
+          clearScheduledTimers();
+          cancelPressAnticipation();
+          isAnimatingBatch = false;
+          isLaunching = false;
+          lastMoveDirection = 0;
+          lastMoveTime = 0;
+          reversalModeActive = false;
+          reversalWobbleSpring.val = 0;
+          reversalWobbleSpring.v = 0;
+          trashExitAnim.active = false;
+
+          if (resetApps || apps.length === 0) {
+            apps = INITIAL_APPS.map((app) => ({ ...app }));
+            activeIndex = Math.min(2, apps.length - 1);
+          }
+
+          isOverlayOpen = true;
+          overlayEl.classList.remove('dismissed', 'dissolved', 'chrome-visible');
+          overlayEl.setAttribute('aria-hidden', 'false');
+          reopenBannerEl.classList.remove('visible');
+          reopenBannerEl.setAttribute('aria-hidden', 'true');
+          btnReopenEl.textContent = 'Reopen Switcher';
+
+          // Prepare staggered left-to-right baseline character reveal (1.5s total completion budget)
+          const chromeBudgetMs = 1500 - ENTRY_CHROME_DELAY_MS;
+          populateStaggeredText(switcherTitleEl, HEADING_TEXT, chromeBudgetMs, 420);
+          populateStaggeredText(footerHintEl, TAGLINE_TEXT, chromeBudgetMs, 380);
+          void overlayEl.offsetWidth;
+
+          // Smoothly ramp frosted background blur 0px -> 48px
+          backdropAnim.progress = 0;
+          backdropAnim.active = false;
+          applyBackdropProgress(0);
+          animateBackdropTo(1, ENTRY_BLUR_DURATION_MS);
+
+          // Render staggered entry cards rising from below viewport
+          stageTransitionStartTime = performance.now();
+          deckCardsEl.innerHTML = '';
+          cardSlots.length = 0;
+          closingSlots.length = 0;
+
+          apps.forEach((app, idx) => {
+            const slotObj = createSlotObject(app, idx, true);
+            cardSlots.push(slotObj);
+            deckCardsEl.appendChild(slotObj.el);
+          });
+
+          ramSpring.val = getUsedRamGb();
+          ramSpring.targetVal = ramSpring.val;
+          ramSpring.v = 0;
+          renderRamImmediate(ramSpring.val);
+
+          if (activeIndex === -1 && apps.length > 0) {
+            const { cardW } = getCardMetrics();
+            const gap = Math.round(Math.max(26, cardW * 0.056));
+            const firstRightX = Math.round(cardW * 0.98 + gap);
+            const desiredNextX = 32 + 36 + (cardW * 0.96) / 2;
+            trashShiftSpring.val = Math.round(desiredNextX - firstRightX);
+          } else {
+            trashShiftSpring.val = 0;
+          }
+          trashShiftSpring.target = trashShiftSpring.val;
+          trashShiftSpring.v = 0;
+
+          if (apps.length > 0) {
+            const { vw, cardW } = getCardMetrics();
+            const firstPose = computeSymmetricalPose(0 - activeIndex, trashShiftSpring.val, cardW);
+            const firstLeftEdge = firstPose.x - (cardW * firstPose.scale) / 2;
+            trashXSpring.val = Math.max(-vw / 2 + 56, Math.round(firstLeftEdge - 32 - 36));
+            trashXSpring.target = trashXSpring.val;
+            trashXSpring.v = 0;
+          }
+
+          trashScaleSpring.val = activeIndex === -1 ? 1.10 : 1.0;
+          trashScaleSpring.target = trashScaleSpring.val;
+          trashScaleSpring.v = 0;
+
+          trashEntrySpring.y = 120;
+          trashEntrySpring.vy = 0;
+          trashEntrySpring.opacity = 0;
+          trashEntrySpring.vOp = 0;
+          trashEntrySpring.targetY = 0;
+          trashEntrySpring.targetOpacity = 1;
+
+          syncFocusClasses();
+          renderPhysicsFrame(performance.now());
+          ensurePhysicsLoop();
+
+          // Reveal UI chrome slightly after cards enter so letter stagger completes cleanly within 1.5s
+          chromeTimer = setTimeout(() => {
+            if (isOverlayOpen && !isAnimatingBatch) {
+              overlayEl.classList.add('chrome-visible');
+            }
+          }, ENTRY_CHROME_DELAY_MS);
+        }
+
+        function closeSingleApp(idx) {
+          if (idx < 0 || idx >= apps.length || isAnimatingBatch || isLaunching) return;
+          cancelPressAnticipation();
+
+          const slotObj = cardSlots[idx];
+          if (!slotObj) return;
+
+          const { cardW } = getCardMetrics();
+          const currentPose = computeSymmetricalPose(
+            slotObj.offsetSpring.val,
+            trashShiftSpring.val,
+            cardW
+          );
+
+          cardSlots.splice(idx, 1);
+          apps.splice(idx, 1);
+
+          slotObj.el.style.pointerEvents = 'none';
+          slotObj.el.style.zIndex = '130';
+          closingSlots.push({
+            el: slotObj.el,
+            startTime: performance.now(),
+            delayMs: 0,
+            durationMs: 360,
+            startX: currentPose.x,
+            startScale: currentPose.scale,
+            startOpacity: currentPose.opacity,
+          });
+
+          ramSpring.targetVal = getUsedRamGb();
+
+          if (apps.length === 0) {
+            activeIndex = -1;
+            emptySubtitleEl.textContent = `0.77 GB freed · System idle at ${SYSTEM_IDLE_RAM_GB.toFixed(2)} GB`;
+          } else if (activeIndex >= apps.length) {
+            activeIndex = apps.length - 1;
+          }
+
+          syncFocusClasses();
+        }
+
+        function clearAllApps() {
+          if (apps.length === 0 || isAnimatingBatch || isLaunching) return;
+          clearScheduledTimers();
+          cancelPressAnticipation();
+          isAnimatingBatch = true;
+
+          const freedGb = Math.max(0, getUsedRamGb() - SYSTEM_IDLE_RAM_GB).toFixed(2);
+          const { vw, cardW } = getCardMetrics();
+          const now = performance.now();
+
+          // Start staggered upward wave across all stacked cards
+          cardSlots.forEach((slotObj, i) => {
+            const pose = computeSymmetricalPose(
+              slotObj.offsetSpring.val,
+              trashShiftSpring.val,
+              cardW
+            );
+            slotObj.el.style.pointerEvents = 'none';
+            slotObj.el.style.zIndex = String(130 - i);
+            closingSlots.push({
+              el: slotObj.el,
+              startTime: now,
+              delayMs: i * CLEAR_ALL_STAGGER_MS,
+              durationMs: CLEAR_ALL_CARD_DURATION_MS,
+              startX: pose.x,
+              startScale: pose.scale,
+              startOpacity: pose.opacity,
+            });
+          });
+
+          // Smoothly lift and fade out the focused Trash button (clear label immediately)
+          trashSlotEl.classList.remove('focused');
+          trashExitAnim.active = true;
+          trashExitAnim.startTime = now;
+          trashExitAnim.durationMs = 240;
+          trashExitAnim.startX = activeIndex === -1 ? 0 : Math.round(-vw * 0.3);
+
+          const waveCount = cardSlots.length;
+          cardSlots.length = 0;
+          apps = [];
+          ramSpring.targetVal = getUsedRamGb();
+          ensurePhysicsLoop();
+
+          // Mid-way UI chrome fade-out + simultaneous blur dissipation back to 0px
+          const midwayId = setTimeout(() => {
+            overlayEl.classList.remove('chrome-visible');
+            animateBackdropTo(0, EXIT_BLUR_DURATION_MS);
+          }, CLEAR_ALL_MIDWAY_MS);
+          clearAllTimers.push(midwayId);
+
+          // Complete dissolve once staggered cards exit off-screen & TV backdrop is cleanly revealed
+          const totalMs = Math.max(
+            CLEAR_ALL_CARD_DURATION_MS + Math.max(0, waveCount - 1) * CLEAR_ALL_STAGGER_MS,
+            CLEAR_ALL_MIDWAY_MS + EXIT_BLUR_DURATION_MS
+          ) + 20;
+
+          const finishId = setTimeout(() => {
+            activeIndex = -1;
+            isAnimatingBatch = false;
+            isOverlayOpen = false;
+            overlayEl.classList.add('dissolved');
+            overlayEl.setAttribute('aria-hidden', 'true');
+            btnReopenEl.textContent = `${freedGb} GB freed · Restore & Replay Apps`;
+            reopenBannerEl.classList.add('visible');
+            reopenBannerEl.setAttribute('aria-hidden', 'false');
+          }, totalMs);
+          clearAllTimers.push(finishId);
+        }
+
+        function dismissOverlay() {
+          if (!isOverlayOpen || isAnimatingBatch || isLaunching) return;
+          clearScheduledTimers();
+          cancelPressAnticipation();
+          isAnimatingBatch = true;
+
+          // 1. Fade UI chrome & start staggered downward card glide first (blur stays intact briefly)
+          overlayEl.classList.remove('chrome-visible');
+
+          const now = performance.now();
+          stageTransitionStartTime = now;
+
+          trashSlotEl.classList.remove('focused');
+          trashEntrySpring.targetY = 120;
+          trashEntrySpring.targetOpacity = 0;
+
+          cardSlots.forEach((slotObj, idx) => {
+            slotObj.stagePhase = 'dismiss';
+            slotObj.stageDelayMs = idx * ENTRY_CARD_STAGGER_MS;
+            slotObj.entryYSpring.target = 120;
+            slotObj.entryScaleSpring.target = 0.92;
+            slotObj.entryOpacitySpring.target = 0;
+          });
+          ensurePhysicsLoop();
+
+          // 2. Ramp frosted blur down ONLY once cards are visibly gliding downward (not prematurely at t=0)
+          const blurDelayId = setTimeout(() => {
+            animateBackdropTo(0, DISMISS_BLUR_DURATION_MS);
+          }, DISMISS_BLUR_DELAY_MS);
+          clearAllTimers.push(blurDelayId);
+
+          const totalDismissMs = Math.max(
+            DISMISS_BLUR_DELAY_MS + DISMISS_BLUR_DURATION_MS,
+            Math.max(0, cardSlots.length - 1) * ENTRY_CARD_STAGGER_MS + 320
+          );
+
+          const finishDismissId = setTimeout(() => {
+            isAnimatingBatch = false;
+            isOverlayOpen = false;
+            overlayEl.classList.add('dissolved');
+            overlayEl.setAttribute('aria-hidden', 'true');
+            btnReopenEl.textContent = 'Reopen Switcher';
+            reopenBannerEl.classList.add('visible');
+            reopenBannerEl.setAttribute('aria-hidden', 'false');
+          }, totalDismissMs);
+          clearAllTimers.push(finishDismissId);
+        }
+
+        function openOverlay() {
+          if (isOverlayOpen) return;
+          playOpeningEntry({ resetApps: apps.length === 0 });
+        }
+
+        function restoreDemoApps() {
+          if (isAnimatingBatch || isLaunching) return;
+          playOpeningEntry({ resetApps: true });
+        }
+
+        trashBtnEl.addEventListener('click', () => {
+          if (isAnimatingBatch || isLaunching) return;
+          if (activeIndex !== -1) {
+            handleDirectionalMove(-1, -1);
+          } else {
+            clearAllApps();
+          }
+        });
+
+        btnRestoreEl.addEventListener('click', restoreDemoApps);
+        btnReopenEl.addEventListener('click', openOverlay);
+        btnReplayEntryEl.addEventListener('click', () => {
+          if (isAnimatingBatch || isLaunching) return;
+          playOpeningEntry({ resetApps: apps.length === 0 });
+        });
+
+        window.addEventListener('keydown', (event) => {
+          if (!isOverlayOpen) {
+            if (event.key === ' ' || event.key === 'Enter' || event.key === 'r' || event.key === 'R') {
+              event.preventDefault();
+              openOverlay();
+            }
+            return;
+          }
+
+          if (isAnimatingBatch || isLaunching) {
+            event.preventDefault();
+            return;
+          }
+
+          switch (event.key) {
+            case 'ArrowLeft': {
+              event.preventDefault();
+              cancelPressAnticipation();
+              if (apps.length === 0) return;
+              if (activeIndex > -1) {
+                handleDirectionalMove(-1, activeIndex - 1);
+              } else {
+                triggerEdgeBounce(-1);
+              }
+              break;
+            }
+            case 'ArrowRight': {
+              event.preventDefault();
+              cancelPressAnticipation();
+              if (apps.length === 0) return;
+              if (activeIndex < apps.length - 1) {
+                handleDirectionalMove(1, activeIndex + 1);
+              } else {
+                triggerEdgeBounce(1);
+              }
+              break;
+            }
+            case 'ArrowUp': {
+              event.preventDefault();
+              cancelPressAnticipation();
+              if (activeIndex >= 0 && activeIndex < apps.length) {
+                closeSingleApp(activeIndex);
+              }
+              break;
+            }
+            case 'ArrowDown': {
+              event.preventDefault();
+              if (event.repeat) return;
+              cancelPressAnticipation();
+              if (apps.length === 0) return;
+              const now = performance.now();
+              if (now - lastArrowDownTime <= DOUBLE_DOWN_WINDOW_MS) {
+                lastArrowDownTime = 0;
+                clearAllApps();
+              } else {
+                lastArrowDownTime = now;
+              }
+              break;
+            }
+            case 'Enter': {
+              event.preventDefault();
+              if (event.repeat) return;
+              if (apps.length === 0) {
+                restoreDemoApps();
+              } else if (activeIndex === -1) {
+                clearAllApps();
+              } else {
+                startPressAnticipation(activeIndex, 'keyboard');
+              }
+              break;
+            }
+            case 'r':
+            case 'R': {
+              event.preventDefault();
+              playOpeningEntry({ resetApps: apps.length === 0 });
+              break;
+            }
+            case 'Escape': {
+              event.preventDefault();
+              dismissOverlay();
+              break;
+            }
+            default:
+              break;
+          }
+        });
+
+        window.addEventListener('keyup', (event) => {
+          if (event.key === 'Enter' && pressState.active && pressState.source === 'keyboard') {
+            event.preventDefault();
+            releasePressAnticipation('keyboard');
+          }
+        });
+
+        window.addEventListener('resize', () => {
+          ensurePhysicsLoop();
+        });
+
+        // Initial staggered Opening Entry reveal on page load
+        playOpeningEntry({ resetApps: true });
+      })();
+    </script>
+  </body>
+</html>

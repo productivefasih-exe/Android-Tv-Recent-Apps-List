@@ -1,0 +1,418 @@
+package com.example.data
+
+import android.app.ActivityManager
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.os.Process
+import android.provider.Settings
+import android.text.TextUtils
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.accessibility.ForceStopAccessibilityService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Fetches live RAM telemetry via ActivityManager.getMemoryInfo() and dynamically
+ * discovers 10–20+ recent running apps via UsageStatsManager + PackageManager,
+ * extracting real Android TV banners/icons and palette gradients.
+ */
+object RecentAppsRepository {
+
+    private const val MAX_RECENT_APPS = 24
+    private const val BYTES_PER_GB = 1_073_741_824.0
+    private const val LOOKBACK_WINDOW_MS = 24L * 60L * 60L * 1000L
+
+    data class DiscoveryResult(
+        val apps: List<RecentAppItem>,
+        val initialFocusIndex: Int,
+        val ramSnapshot: RamSnapshot,
+        val permissions: PermissionStatus,
+        val activeForegroundPackage: String?
+    )
+
+    fun readMemoryInfo(context: Context): RamSnapshot {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        val totalGb = (info.totalMem / BYTES_PER_GB).toFloat().coerceAtLeast(0.5f)
+        val availGb = (info.availMem / BYTES_PER_GB).toFloat().coerceIn(0f, totalGb)
+        val usedGb = (totalGb - availGb).coerceIn(0f, totalGb)
+        return RamSnapshot(usedGb = usedGb, totalGb = totalGb, availableGb = availGb)
+    }
+
+    fun checkPermissions(context: Context): PermissionStatus {
+        return PermissionStatus(
+            hasUsageStats = hasUsageStatsPermission(context),
+            hasAccessibility = isAccessibilityServiceEnabled(context)
+        )
+    }
+
+    fun hasUsageStatsPermission(context: Context): Boolean {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        }
+        if (mode == AppOpsManager.MODE_ALLOWED) return true
+        if (mode == AppOpsManager.MODE_DEFAULT) {
+            return context.checkCallingOrSelfPermission(
+                android.Manifest.permission.PACKAGE_USAGE_STATS
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return false
+    }
+
+    fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        val expected = ComponentName(context, ForceStopAccessibilityService::class.java)
+        val enabledServices = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(enabledServices)
+        while (splitter.hasNext()) {
+            val componentStr = splitter.next()
+            val parsed = ComponentName.unflattenFromString(componentStr)
+            if (parsed != null && parsed == expected) {
+                return true
+            }
+        }
+        return false
+    }
+
+    suspend fun discoverRecentApps(
+        context: Context,
+        preferredActivePackage: String? = null
+    ): DiscoveryResult = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val dynamicProtected = SafetyWhitelist.collectDynamicProtectedPackages(context)
+        val ram = readMemoryInfo(context)
+        val permissions = checkPermissions(context)
+
+        val launchableMap = queryAllLaunchableApps(pm)
+        val usageMap = LinkedHashMap<String, Long>()
+        var detectedForegroundPkg: String? = preferredActivePackage
+
+        if (permissions.hasUsageStats) {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            if (usm != null) {
+                val now = System.currentTimeMillis()
+                val start = now - LOOKBACK_WINDOW_MS
+
+                // 1. Reconstruct exact foreground transition order via UsageEvents
+                val events = usm.queryEvents(start, now)
+                val event = UsageEvents.Event()
+                var latestForegroundTime = 0L
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(event)
+                    val isForegroundEvent =
+                        event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                            @Suppress("DEPRECATION")
+                            (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
+                    if (isForegroundEvent && !event.packageName.isNullOrBlank()) {
+                        val pkg = event.packageName
+                        val prev = usageMap[pkg] ?: 0L
+                        if (event.timeStamp > prev) {
+                            usageMap[pkg] = event.timeStamp
+                        }
+                        if (!SafetyWhitelist.isProtected(pkg, context.packageName, dynamicProtected) &&
+                            launchableMap.containsKey(pkg) &&
+                            event.timeStamp >= latestForegroundTime
+                        ) {
+                            latestForegroundTime = event.timeStamp
+                            detectedForegroundPkg = pkg
+                        }
+                    }
+                }
+
+                // 2. Supplement with queryUsageStats for apps opened earlier in the session
+                val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now)
+                stats?.forEach { stat ->
+                    val pkg = stat.packageName
+                    if (!pkg.isNullOrBlank() && stat.lastTimeUsed > 0L) {
+                        val existing = usageMap[pkg] ?: 0L
+                        if (stat.lastTimeUsed > existing) {
+                            usageMap[pkg] = stat.lastTimeUsed
+                        }
+                    }
+                }
+            }
+        }
+
+        // Filter to non-whitelisted, launchable apps
+        val candidates = if (usageMap.isNotEmpty()) {
+            usageMap.entries
+                .filter { (pkg, _) ->
+                    launchableMap.containsKey(pkg) &&
+                        !SafetyWhitelist.isProtected(pkg, context.packageName, dynamicProtected)
+                }
+                .sortedByDescending { it.value }
+                .take(MAX_RECENT_APPS)
+                .mapNotNull { (pkg, lastUsed) ->
+                    val appInfo = launchableMap[pkg] ?: return@mapNotNull null
+                    Triple(pkg, appInfo, lastUsed)
+                }
+        } else {
+            // Fallback when Usage Access hasn't been granted yet: show installed user TV apps
+            launchableMap.entries
+                .filter { (pkg, _) ->
+                    !SafetyWhitelist.isProtected(pkg, context.packageName, dynamicProtected)
+                }
+                .sortedBy { pm.getApplicationLabel(it.value).toString().lowercase() }
+                .take(MAX_RECENT_APPS)
+                .map { (pkg, appInfo) -> Triple(pkg, appInfo, 0L) }
+        }
+
+        // Order deck so older background apps stack behind on the left and the most recent /
+        // active foreground app sits front-and-center (or near-front with next recent peeking right).
+        val mruOldestFirst = candidates.reversed()
+        val items = mruOldestFirst.map { (pkg, appInfo, lastUsed) ->
+            buildRecentAppItem(
+                pm = pm,
+                packageName = pkg,
+                appInfo = appInfo,
+                isActiveForeground = (pkg == detectedForegroundPkg),
+                lastUsedMs = lastUsed
+            )
+        }
+
+        val focusIndex = when {
+            items.isEmpty() -> -1
+            detectedForegroundPkg != null -> {
+                val found = items.indexOfFirst { it.packageName == detectedForegroundPkg }
+                if (found >= 0) found else items.lastIndex
+            }
+            else -> items.lastIndex
+        }
+
+        DiscoveryResult(
+            apps = items,
+            initialFocusIndex = focusIndex,
+            ramSnapshot = ram,
+            permissions = permissions,
+            activeForegroundPackage = detectedForegroundPkg
+        )
+    }
+
+    private fun queryAllLaunchableApps(pm: PackageManager): Map<String, ApplicationInfo> {
+        val result = LinkedHashMap<String, ApplicationInfo>()
+
+        val leanbackIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+
+        val flags = PackageManager.MATCH_ALL
+        val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(leanbackIntent, PackageManager.ResolveInfoFlags.of(flags.toLong())) +
+                pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(leanbackIntent, flags) +
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, flags)
+        }
+
+        for (ri in resolveInfos) {
+            val appInfo = ri.activityInfo?.applicationInfo ?: continue
+            val pkg = appInfo.packageName ?: continue
+            if (!result.containsKey(pkg)) {
+                result[pkg] = appInfo
+            }
+        }
+        return result
+    }
+
+    private fun buildRecentAppItem(
+        pm: PackageManager,
+        packageName: String,
+        appInfo: ApplicationInfo,
+        isActiveForeground: Boolean,
+        lastUsedMs: Long
+    ): RecentAppItem {
+        val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
+            .getOrDefault(packageName)
+
+        val rawBanner: Drawable? = runCatching {
+            pm.getApplicationBanner(appInfo)
+                ?: pm.getLeanbackLaunchIntentForPackage(packageName)?.component?.let {
+                    pm.getActivityBanner(it)
+                }
+        }.getOrNull()
+
+        val rawIcon: Drawable? = runCatching { pm.getApplicationIcon(appInfo) }.getOrNull()
+
+        // Keep bitmaps strictly bounded for 1.5 GB RAM Chromecast with Google TV HD
+        val bannerBmp = rawBanner?.let { drawableToScaledBitmap(it, 384, 216) }
+        val iconBmp = rawIcon?.let { drawableToScaledBitmap(it, 128, 128) }
+
+        val sampleSource = bannerBmp ?: iconBmp
+        val (topColor, bottomColor, badgeColor, isBright) = extractCardPalette(sampleSource)
+
+        return RecentAppItem(
+            packageName = packageName,
+            appName = label,
+            isActiveForeground = isActiveForeground,
+            lastUsedMs = lastUsedMs,
+            bannerBitmap = bannerBmp?.asImageBitmap(),
+            iconBitmap = iconBmp?.asImageBitmap(),
+            cardColorTop = topColor,
+            cardColorBottom = bottomColor,
+            iconBgColor = badgeColor,
+            isBrightCard = isBright
+        )
+    }
+
+    private fun drawableToScaledBitmap(drawable: Drawable, maxW: Int, maxH: Int): Bitmap? {
+        return runCatching {
+            if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                val src = drawable.bitmap
+                if (src.width <= maxW && src.height <= maxH) {
+                    return@runCatching src
+                }
+                val scale = min(maxW.toFloat() / src.width, maxH.toFloat() / src.height)
+                val targetW = max(1, (src.width * scale).toInt())
+                val targetH = max(1, (src.height * scale).toInt())
+                return@runCatching Bitmap.createScaledBitmap(src, targetW, targetH, true)
+            }
+            val intrinsicW = drawable.intrinsicWidth.takeIf { it > 0 } ?: maxW
+            val intrinsicH = drawable.intrinsicHeight.takeIf { it > 0 } ?: maxH
+            val scale = min(1f, min(maxW.toFloat() / intrinsicW, maxH.toFloat() / intrinsicH))
+            val w = max(1, (intrinsicW * scale).toInt())
+            val h = max(1, (intrinsicH * scale).toInt())
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, w, h)
+            drawable.draw(canvas)
+            bitmap
+        }.getOrNull()
+    }
+
+    private data class CardPalette(
+        val top: Color,
+        val bottom: Color,
+        val badge: Color,
+        val isBright: Boolean
+    )
+
+    private fun extractCardPalette(bitmap: Bitmap?): CardPalette {
+        if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) {
+            return CardPalette(
+                top = Color(0xFF211C30),
+                bottom = Color(0xFF100E18),
+                badge = Color(0xFF1A1726),
+                isBright = false
+            )
+        }
+
+        val w = bitmap.width
+        val h = bitmap.height
+        var sumR = 0L
+        var sumG = 0L
+        var sumB = 0L
+        var count = 0
+
+        val stepX = max(1, w / 8)
+        val stepY = max(1, h / 8)
+        for (y in 0 until h step stepY) {
+            for (x in 0 until w step stepX) {
+                val px = bitmap.getPixel(x, y)
+                val a = AndroidColor.alpha(px)
+                if (a > 120) {
+                    sumR += AndroidColor.red(px)
+                    sumG += AndroidColor.green(px)
+                    sumB += AndroidColor.blue(px)
+                    count++
+                }
+            }
+        }
+
+        if (count == 0) {
+            return CardPalette(
+                top = Color(0xFF211C30),
+                bottom = Color(0xFF100E18),
+                badge = Color(0xFF1A1726),
+                isBright = false
+            )
+        }
+
+        val r = (sumR / count).toInt().coerceIn(0, 255)
+        val g = (sumG / count).toInt().coerceIn(0, 255)
+        val b = (sumB / count).toInt().coerceIn(0, 255)
+        val luma = 0.299f * r + 0.587f * g + 0.114f * b
+        val isBright = luma > 185f
+
+        val topR = (r * 0.42f + 22f).toInt().coerceIn(14, 245)
+        val topG = (g * 0.42f + 20f).toInt().coerceIn(14, 245)
+        val topB = (b * 0.42f + 28f).toInt().coerceIn(18, 250)
+
+        val botR = (r * 0.22f + 10f).toInt().coerceIn(8, 225)
+        val botG = (g * 0.22f + 10f).toInt().coerceIn(8, 225)
+        val botB = (b * 0.22f + 16f).toInt().coerceIn(12, 232)
+
+        return CardPalette(
+            top = Color(topR, topG, topB),
+            bottom = Color(botR, botG, botB),
+            badge = Color(r, g, b),
+            isBright = isBright
+        )
+    }
+
+    fun launchApp(context: Context, packageName: String): Boolean {
+        val pm = context.packageManager
+        val intent = pm.getLeanbackLaunchIntentForPackage(packageName)
+            ?: pm.getLaunchIntentForPackage(packageName)
+            ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun softKillBackground(context: Context, packageName: String) {
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            am.killBackgroundProcesses(packageName)
+        }
+    }
+
+    fun openUsageAccessSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+}
