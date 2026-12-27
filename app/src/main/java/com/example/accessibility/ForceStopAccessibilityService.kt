@@ -2,13 +2,16 @@ package com.example.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -20,6 +23,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.example.data.SafetyWhitelist
+import java.lang.ref.WeakReference
 
 /**
  * Ultra-fast event-driven AccessibilityService for Android TV / Google TV Force Stop:
@@ -75,6 +79,7 @@ class ForceStopAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         try {
             super.onServiceConnected()
+            activeServiceRef = WeakReference(this)
             // Do NOT touch WindowManager, overlay views, or snapshots on bind.
             ForceStopQueue.attachService {
                 handler.post {
@@ -128,6 +133,7 @@ class ForceStopAccessibilityService : AccessibilityService() {
         } catch (e: Throwable) {
             Log.e(TAG, "Error in onDestroy", e)
         } finally {
+            activeServiceRef = null
             ForceStopQueue.detachService()
             super.onDestroy()
         }
@@ -509,6 +515,53 @@ class ForceStopAccessibilityService : AccessibilityService() {
         private const val HYDRATION_DEBOUNCE_MS = 100L
         private const val NEXT_APP_HANDOFF_MS = 50L
         private const val CURTAIN_FADE_DURATION_MS = 220L
+
+        @Volatile
+        private var activeServiceRef: WeakReference<ForceStopAccessibilityService>? = null
+
+        fun isConnected(): Boolean =
+            activeServiceRef?.get() != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+        /**
+         * Captures the current screen behind TV Switcher on API 30+ when cross-window
+         * blur is unavailable. Safe no-op returning null if the service isn't connected.
+         */
+        fun captureScreenSnapshot(onResult: (Bitmap?) -> Unit) {
+            val service = activeServiceRef?.get()
+            if (service == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                onResult(null)
+                return
+            }
+            try {
+                service.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    service.mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            val bitmap = try {
+                                val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                            } catch (e: Throwable) {
+                                Log.e(TAG, "Failed wrapping screenshot buffer", e)
+                                null
+                            } finally {
+                                runCatching { hwBuffer.close() }
+                            }
+                            onResult(bitmap)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            Log.w(TAG, "takeScreenshot failed with errorCode=$errorCode")
+                            onResult(null)
+                        }
+                    }
+                )
+            } catch (e: Throwable) {
+                Log.e(TAG, "Error requesting screenshot", e)
+                onResult(null)
+            }
+        }
 
         private val SETTINGS_PACKAGES = setOf(
             "com.android.tv.settings",

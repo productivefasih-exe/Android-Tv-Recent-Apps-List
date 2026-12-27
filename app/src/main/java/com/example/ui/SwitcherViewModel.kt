@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,20 +14,26 @@ import com.example.data.RamSnapshot
 import com.example.data.RecentAppItem
 import com.example.data.RecentAppsRepository
 import com.example.data.SafetyWhitelist
+import com.example.ui.components.StackBlur
 import com.example.ui.deck.DeckPhysicsEngine
 import com.example.ui.deck.DeckTiming
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.max
 
 data class SwitcherUiState(
     val isLoading: Boolean = true,
     val ramSnapshot: RamSnapshot = RamSnapshot(usedGb = 0f, totalGb = 0f, availableGb = 0f),
     val permissions: PermissionStatus = PermissionStatus(hasUsageStats = false, hasAccessibility = false),
     val isCrossWindowBlurEnabled: Boolean = false,
+    val isAwaitingBackdropScreenshot: Boolean = false,
+    val backdropScreenshot: Bitmap? = null,
     val freedGb: Float = 0f,
     val toastMessage: String? = null,
     val shouldFinishActivity: Boolean = false
@@ -59,6 +67,42 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.isCrossWindowBlurEnabled != enabled) {
             _uiState.value = _uiState.value.copy(isCrossWindowBlurEnabled = enabled)
         }
+    }
+
+    fun setAwaitingBackdropScreenshot(awaiting: Boolean) {
+        if (_uiState.value.isAwaitingBackdropScreenshot != awaiting) {
+            _uiState.value = _uiState.value.copy(isAwaitingBackdropScreenshot = awaiting)
+        }
+    }
+
+    fun processAndSetBackdropScreenshot(rawBitmap: Bitmap) {
+        viewModelScope.launch {
+            val processed = withContext(Dispatchers.Default) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        // On API 31+, downscale moderately (1/2 size) to save RAM while RenderEffect
+                        // applies a native 45px Gaussian blur smoothly on GPU.
+                        val targetW = max(64, rawBitmap.width / 2)
+                        val targetH = max(64, rawBitmap.height / 2)
+                        Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true)
+                    } else {
+                        // On API 29-30, run fast lightweight StackBlur on ~1/6 downscaled bitmap
+                        StackBlur.downscaleAndBlur(rawBitmap, downscaleFactor = 6, radius = 18)
+                    }
+                }.getOrNull()
+            }
+            _uiState.value = _uiState.value.copy(
+                isAwaitingBackdropScreenshot = false,
+                backdropScreenshot = processed
+            )
+        }
+    }
+
+    fun clearBackdropScreenshot() {
+        _uiState.value = _uiState.value.copy(
+            isAwaitingBackdropScreenshot = false,
+            backdropScreenshot = null
+        )
     }
 
     fun refreshApps(preferredActivePackage: String?) {
@@ -264,7 +308,6 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
         val now = SystemClock.uptimeMillis()
         val removed = physics.closeSingleCard(idx, now) ?: return
 
-        // Persist cleared timestamp immediately so UsageStatsManager never resurrects this app
         ClearedAppsStore.recordCleared(ctx, removed.packageName)
 
         if (RecentAppsRepository.isAccessibilityServiceEnabled(ctx)) {
@@ -286,7 +329,6 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
         val (removedItems, totalMs) = physics.startClearAllWave(now)
 
         val packages = removedItems.map { it.packageName }
-        // Persist cleared timestamps for all cleared apps immediately
         ClearedAppsStore.recordClearedBatch(ctx, packages)
 
         if (RecentAppsRepository.isAccessibilityServiceEnabled(ctx)) {
@@ -355,7 +397,6 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
                     wasForceStopRunning = true
                 } else if (wasForceStopRunning) {
                     wasForceStopRunning = false
-                    // Refresh real OS memInfo 500ms AFTER the Force-Stop queue actually finishes
                     scheduleRealRamRefresh(delayMs = 500L)
                 } else if (prog.lastStoppedPackage != null) {
                     scheduleRealRamRefresh(delayMs = 500L)

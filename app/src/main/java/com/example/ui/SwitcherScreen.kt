@@ -175,6 +175,8 @@ fun SwitcherScreen(
         }
         FrostedBackdropLayer(
             isCrossWindowBlurEnabled = uiState.isCrossWindowBlurEnabled,
+            isAwaitingScreenshot = uiState.isAwaitingBackdropScreenshot,
+            backdropScreenshot = uiState.backdropScreenshot,
             backdropAlpha = effectiveBackdropAlpha
         )
 
@@ -183,6 +185,9 @@ fun SwitcherScreen(
             verticalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    alpha = if (uiState.isAwaitingBackdropScreenshot) 0f else 1f
+                }
                 .padding(start = 68.dp, end = 68.dp, top = 44.dp, bottom = 36.dp)
         ) {
             // Header: Staggered "Recent Apps" + 100% Real System RAM Pill
@@ -612,6 +617,8 @@ private fun AppCardBody(
                 spotColor = CardShadowColor
             )
             .clip(cardShape)
+            // Solid opaque base so sharp icons behind never bleed through semi-transparent banners/icons
+            .background(Color(0xFF181820))
             .background(
                 if (item.isLandscapeBanner) {
                     Brush.verticalGradient(listOf(item.cardColorTop, item.cardColorBottom))
